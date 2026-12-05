@@ -1,0 +1,15 @@
+{
+  "type": "preload-native",
+  "name": "@MOD_NAME@",
+  "id": "@MOD_ID@",
+  "author": "@MOD_AUTHOR@",
+  "description": "Automated mace combat for Minecraft Bedrock on Android: elytra tower, dive, smash, wind-burst chains and water-bucket recovery, with humanised aim and timing. Client side, works on servers.",
+  "version": "@MOD_VERSION@",
+  "entry": "lib@MOD_LIBRARY_NAME@.so",
+  "icon": "icon.png",
+  "overwrite_files": [
+    "icon.png"
+  ],
+  "overwrite_folders": [],
+  "minecraft_versions": @MOD_MINECRAFT_VERSIONS@
+}

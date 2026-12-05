@@ -1,0 +1,775 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Game.cpp — the native engine binding.
+//
+// Responsibilities, in order:
+//   1. locate libminecraftpe.so and its executable range,
+//   2. resolve the seven anchors (pattern + rva fingerprint + build profile),
+//   3. install exactly three hooks (and no more - see the note below),
+//   4. expose the engine through IGameAccess using verified component offsets.
+//
+// WHY ONLY THREE HOOKS
+//   The hooks are the game's hot path.  A fourth "convenience" hook on a
+//   function that the engine calls thousands of times per tick is how native
+//   mods end up corrupting the allocator: it changes the interleaving of the
+//   engine's own calls and every one of those calls then runs inside our
+//   detour.  The three below are the only entry points the bot actually needs:
+//
+//     GameModeAttack              - outbound attack: learn who we hit, and
+//                                   remember the client-side GameMode.
+//     LocalPlayerApplyTurnDelta   - inbound view input: the only place where a
+//                                   rotation can be applied so that both the
+//                                   camera and the packet agree.
+//     NormalTick                  - per-tick heartbeat: run the state machine.
+//
+//   Everything else (positions, boxes, names) is read directly out of the
+//   actor through verified component offsets, which is far cheaper and cannot
+//   re-enter the engine.
+// ─────────────────────────────────────────────────────────────────────────────
+
+#include "game/Game.hpp"
+
+#include "game/Memory.hpp"
+#include "game/Offsets.hpp"
+#include "game/Signatures.hpp"
+#include "game/SignatureScanner.hpp"
+
+#include "bot/Bot.hpp"
+#include "common/Log.hpp"
+
+#include <pl/Logger.hpp>
+#include <pl/Mod.hpp>
+#include <pl/memory/Hook.hpp>
+
+#include <link.h>
+
+#include <android/log.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace levimace {
+namespace {
+
+// ── engine function types ──────────────────────────────────────────────────
+using AttackFn = bool (*)(void *gameMode, void *target, int synthetic, void *hitPos);
+using ApplyTurnDeltaFn = void (*)(void *player, void *delta);
+using NormalTickFn = void (*)(void *actor);
+using IsPlayerFn = bool (*)(void *actor);
+using UseItemFn = bool (*)(void *gameMode);
+
+struct DistanceSortedActor {
+  void *actor;
+  float distance;
+  float pad;
+};
+
+struct ActorVec {
+  DistanceSortedActor *begin;
+  DistanceSortedActor *end;
+  DistanceSortedActor *cap;
+};
+
+using FetchNearbyFn = ActorVec (*)(void *actor, Vec3 *extent, int filter);
+
+// ── resolved state ─────────────────────────────────────────────────────────
+struct Resolved {
+  std::uintptr_t address[sig::Count]{};
+  const char *source[sig::Count]{}; // "scan" | "rva" | "missing"
+  const sig::BuildProfile *profile{};
+  bool coreComplete{};
+
+  [[nodiscard]] void *fn(sig::Id id) const {
+    return reinterpret_cast<void *>(address[id]);
+  }
+};
+
+std::atomic<void *> g_attackTarget{nullptr};      // client GameMode*
+std::atomic<void *> g_localPlayer{nullptr};       // client LocalPlayer*
+std::atomic<void *> g_lastAttackActor{nullptr};   // last actor we hit
+std::atomic<long long> g_lastAttackMs{0};
+
+AttackFn g_attackOriginal = nullptr;
+ApplyTurnDeltaFn g_applyTurnDeltaOriginal = nullptr;
+NormalTickFn g_normalTickOriginal = nullptr;
+IsPlayerFn g_isPlayer = nullptr;
+UseItemFn g_useItemOriginal = nullptr;
+// GameMode::useItem thunk address resolved from the profile's attack anchor is
+// not stable across builds, so use-item is only enabled when its own anchor is
+// present in the profile.  Until then it degrades to "not available" and the
+// bot falls back to the grounded technique instead of pretending to boost.
+FetchNearbyFn g_fetchNearby = nullptr;
+
+std::atomic<bool> g_resolved{false};
+
+// ── small helpers ──────────────────────────────────────────────────────────
+template <typename T>
+T load(const void *base, std::size_t offset) {
+  T value{};
+  if (base && mem::readable(static_cast<const char *>(base) + offset, sizeof(T)))
+    __builtin_memcpy(&value, static_cast<const char *>(base) + offset, sizeof(T));
+  return value;
+}
+
+struct ActorBox {
+  float minX, minY, minZ;
+  float maxX, maxY, maxZ;
+
+  [[nodiscard]] bool sane() const {
+    if (!std::isfinite(minX) || !std::isfinite(minY) || !std::isfinite(minZ) ||
+        !std::isfinite(maxX) || !std::isfinite(maxY) || !std::isfinite(maxZ))
+      return false;
+    if (std::fabs(minX) > offsets::kMaxCoordinate || std::fabs(minZ) > offsets::kMaxCoordinate)
+      return false;
+    if (std::fabs(minY) > 2048.0f)
+      return false;
+    const float height = maxY - minY;
+    return height > offsets::kMinActorHeight && height < offsets::kMaxActorHeight &&
+           maxX > minX && maxZ > minZ;
+  }
+
+  [[nodiscard]] Vec3 centre() const {
+    return {(minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f};
+  }
+  [[nodiscard]] Vec3 feet() const { return {(minX + maxX) * 0.5f, minY, (minZ + maxZ) * 0.5f}; }
+};
+
+// The AABB component pointer lives at Actor+0x230 and the component itself
+// begins with the six floats of the box.  This is the authoritative position
+// source; see Offsets.hpp.
+bool actorBox(const void *actor, ActorBox &out) {
+  const auto *component = mem::readPtr(actor, offsets::kActorAabbComponent);
+  if (!component)
+    return false;
+  if (!mem::readable(component, sizeof(ActorBox)))
+    return false;
+  ActorBox box{};
+  __builtin_memcpy(&box, component, sizeof(box));
+  if (!box.sane())
+    return false;
+  out = box;
+  return true;
+}
+
+bool actorRotation(const void *actor, Vec2 &out) {
+  const auto *component = mem::readPtr(actor, offsets::kActorRotationComponent);
+  if (!component || !mem::readable(component, sizeof(Vec2)))
+    return false;
+  Vec2 rotation{};
+  __builtin_memcpy(&rotation, component, sizeof(rotation));
+  if (!std::isfinite(rotation.x) || !std::isfinite(rotation.y))
+    return false;
+  out = rotation;
+  return true;
+}
+
+std::uint32_t actorCategories(const void *actor) {
+  return load<std::uint32_t>(actor, offsets::kActorCategories);
+}
+
+const char *itemDescription(const void *item) {
+  if (!mem::plausibleObject(item))
+    return nullptr;
+  const auto vtable = load<const void *>(item, 0);
+  if (!mem::plausibleObject(vtable))
+    return nullptr;
+  const auto *slot = static_cast<const void *const *>(vtable) +
+                     offsets::kItemDescriptionIdVtableIndex;
+  if (!mem::readable(slot, sizeof(void *)))
+    return nullptr;
+  using DescriptionFn = const char *(*)(const void *);
+  auto fn = reinterpret_cast<DescriptionFn>(const_cast<void *>(*slot));
+  if (!mem::executable(reinterpret_cast<const void *>(fn)))
+    return nullptr;
+  // The engine's item id strings live in the module's rodata; the call is a
+  // pure getter so calling it here is safe.
+  const char *id = fn(item);
+  if (!id || !mem::readable(id, 4))
+    return nullptr;
+  return id;
+}
+
+bool sameSideGameMode(void *gameMode) {
+  const auto local = g_localPlayer.load(std::memory_order_relaxed);
+  if (!gameMode || !local)
+    return false;
+  // GameMode+0x8 is the Player this GameMode drives.  Comparing identity (not
+  // vtable) is the only reliable test: survival mode uses a derived GameMode
+  // whose vtable differs from the base class, so a vtable comparison silently
+  // picks up the *server-side* GameMode and the client then attacks nothing.
+  return mem::untag(mem::readPtr(gameMode, offsets::kGameModePlayer)) ==
+         mem::untag(local);
+}
+
+std::string playerName(const void *player) {
+  // Player+0xB28 is a std::string.  Read defensively: libc++ string is
+  // {char* data, size_t size, size_t capacity|flag}.
+  const auto *field = static_cast<const char *>(player) + 0xB28;
+  std::uintptr_t dataPtr = 0;
+  std::size_t size = 0;
+  if (!mem::readable(field, 24))
+    return {};
+  __builtin_memcpy(&dataPtr, field, sizeof(dataPtr));
+  __builtin_memcpy(&size, field + 8, sizeof(size));
+
+  // Long strings store a heap pointer; short ones live inline.
+  const char *text = nullptr;
+  if ((dataPtr >> 56) == 0x00 || (dataPtr >> 56) == 0xb4 || (dataPtr >> 56) == 0xb5) {
+    if (mem::readable(reinterpret_cast<const void *>(dataPtr), 1))
+      text = reinterpret_cast<const char *>(dataPtr);
+  }
+  if (!text)
+    text = field;
+  if (size == 0 || size > 64 || !mem::readable(text, size))
+    return {};
+
+  std::string name(text, size);
+  for (char &c : name) {
+    if (static_cast<unsigned char>(c) < 0x20)
+      c = '?';
+  }
+  return name;
+}
+
+// ── hook bodies ────────────────────────────────────────────────────────────
+
+// Outbound attack.  Runs on the thread that initiated the attack; the client
+// instance and the server instance both call it, so the same-side check is what
+// keeps us from learning the server's GameMode as "ours".
+bool attackDetour(void *gameMode, void *target, int synthetic, void *hitPos) {
+  if (gameMode && target && mem::plausibleObject(gameMode) && mem::plausibleObject(target)) {
+    if (!g_attackTarget.load(std::memory_order_relaxed))
+      g_attackTarget.store(gameMode, std::memory_order_relaxed);
+
+    if (sameSideGameMode(gameMode) || !g_localPlayer.load(std::memory_order_relaxed)) {
+      g_lastAttackActor.store(target, std::memory_order_relaxed);
+      g_lastAttackMs.store(Bot::nowMs(), std::memory_order_relaxed);
+      Bot::instance().onAttack(target);
+    }
+  }
+  if (g_attackOriginal)
+    return g_attackOriginal(gameMode, target, synthetic, hitPos);
+  return false;
+}
+
+// Inbound view delta.  This is where every rotation the bot wants actually
+// lands: we adjust the delta in place, so the game applies it exactly as if the
+// player had moved their thumb, and the client sends the same rotation to the
+// server.  Stealth-wise this is the important property - there is no separate
+// "set rotation" packet.
+void applyTurnDeltaDetour(void *player, void *delta) {
+  if (player && mem::plausibleObject(player)) {
+    if (!g_localPlayer.load(std::memory_order_relaxed))
+      g_localPlayer.store(player, std::memory_order_relaxed);
+    Bot::instance().onViewDelta(player, delta);
+  }
+  if (g_applyTurnDeltaOriginal)
+    g_applyTurnDeltaOriginal(player, delta);
+}
+
+// Per-tick heartbeat.  Actor::normalTick is called for every actor, so the work
+// is gated on "is this the client local player" before anything expensive runs.
+void normalTickDetour(void *actor) {
+  if (g_normalTickOriginal)
+    g_normalTickOriginal(actor);
+
+  const auto local = g_localPlayer.load(std::memory_order_relaxed);
+  if (!local || actor != local)
+    return;
+
+  Bot::instance().onLocalTick();
+}
+
+// ── resolution ─────────────────────────────────────────────────────────────
+void logResolved(const Resolved &r) {
+  for (std::size_t i = 0; i < sig::Count; ++i) {
+    const auto &def = sig::kDefinitions[i];
+    if (r.address[i]) {
+      Log::i("[sig] {} resolved rva={:#x} via {}", def.name,
+             mem::toRva(r.address[i]), r.source[i] ? r.source[i] : "?");
+    } else if (def.required) {
+      Log::e("[sig] {} MISSING", def.name);
+    } else {
+      Log::w("[sig] {} not found (optional)", def.name);
+    }
+  }
+}
+
+// Scans the module's executable segments for one definition.
+struct ScanContext {
+  const sig::Pattern *pattern{};
+  std::uintptr_t address{};
+  std::size_t matches{};
+};
+
+std::uintptr_t scanDefinition(const sig::Definition &def, std::size_t &matchesOut) {
+  matchesOut = 0;
+
+  const auto pattern = sig::Pattern::parse(def.pattern);
+  if (!pattern)
+    return 0;
+
+  if (!mem::minecraftModule().present())
+    return 0;
+
+  ScanContext context;
+  context.pattern = &*pattern;
+
+  // The game library is ~340 MB with several executable PT_LOAD segments, so we
+  // walk its program headers instead of assuming one contiguous text mapping.
+  dl_iterate_phdr(
+      [](struct dl_phdr_info *info, size_t, void *data) -> int {
+        auto *context = static_cast<ScanContext *>(data);
+        const char *name = info->dlpi_name ? info->dlpi_name : "";
+        if (!std::strstr(name, "libminecraftpe.so"))
+          return 0;
+
+        for (int i = 0; i < info->dlpi_phnum; ++i) {
+          const auto &header = info->dlpi_phdr[i];
+          if (header.p_type != PT_LOAD || (header.p_flags & PF_X) == 0)
+            continue;
+          const auto *start = reinterpret_cast<const void *>(info->dlpi_addr + header.p_vaddr);
+          const auto size = static_cast<std::size_t>(header.p_memsz);
+          const auto result = sig::scan(start, size, *context->pattern);
+          context->matches += result.matches;
+          if (result.unique())
+            context->address = result.address;
+        }
+        return 1;
+      },
+      &context);
+
+  matchesOut = context.matches;
+  return context.address;
+}
+
+const sig::BuildProfile *matchProfile(const Resolved &r) {
+  // Fingerprint: a profile matches when at least four of its non-zero rvas
+  // equal the resolved rvas.  Four independent functions agreeing is
+  // statistically conclusive for a given build.
+  for (const auto &profile : sig::kBuildProfiles) {
+    int hits = 0;
+    int checked = 0;
+    for (const auto &entry : profile.entries) {
+      if (entry.id == sig::Count || entry.rva == 0 || r.address[entry.id] == 0)
+        continue;
+      ++checked;
+      if (mem::toRva(r.address[entry.id]) == entry.rva)
+        ++hits;
+    }
+    if (checked >= 4 && hits >= 4 && hits == checked)
+      return &profile;
+  }
+  return nullptr;
+}
+
+// ── the IGameAccess implementation ─────────────────────────────────────────
+class EngineAccess final : public IGameAccess {
+public:
+  [[nodiscard]] bool inWorld() const override {
+    const auto local = g_localPlayer.load(std::memory_order_relaxed);
+    if (!local)
+      return false;
+    ActorBox box{};
+    return actorBox(local, box);
+  }
+
+  [[nodiscard]] bool localPlayer(PlayerInfo &out) const override {
+    const auto local = g_localPlayer.load(std::memory_order_relaxed);
+    if (!local)
+      return false;
+    ActorBox box{};
+    if (!actorBox(local, box))
+      return false;
+
+    out = {};
+    out.handle = local;
+    out.feet = box.feet();
+    out.name = playerName(local);
+    out.valid = true;
+    out.sameSideAsLocal = true;
+    return true;
+  }
+
+  [[nodiscard]] ViewRotation viewRotation() const override {
+    ViewRotation view;
+    const auto local = g_localPlayer.load(std::memory_order_relaxed);
+    Vec2 rotation{};
+    if (local && actorRotation(local, rotation)) {
+      view.pitch = rotation.x;
+      view.yaw = rotation.y;
+      view.valid = true;
+    }
+    return view;
+  }
+
+  [[nodiscard]] std::vector<PlayerInfo> nearbyPlayers(float range) const override {
+    std::vector<PlayerInfo> result;
+    const auto local = g_localPlayer.load(std::memory_order_relaxed);
+    if (!local || !g_fetchNearby)
+      return result;
+
+    PlayerInfo self;
+    if (!localPlayer(self))
+      return result;
+
+    // The engine's own nearby-actor query sorts by distance and applies the
+    // "is this actor interesting" filter for us.  We pass a generous extent and
+    // filter by the player bit afterwards.  The returned vector is owned by the
+    // engine and must never be freed.
+    Vec3 extent{range, range, range};
+    const ActorVec raw = g_fetchNearby(local, &extent, 0);
+    if (!raw.begin || !raw.end || raw.end <= raw.begin)
+      return result;
+
+    const auto count = std::min<std::size_t>(
+        static_cast<std::size_t>(raw.end - raw.begin), 128);
+
+    for (std::size_t i = 0; i < count; ++i) {
+      DistanceSortedActor entry{};
+      __builtin_memcpy(&entry, raw.begin + i, sizeof(entry));
+      if (!mem::plausibleObject(entry.actor))
+        continue;
+      if (mem::untag(entry.actor) == mem::untag(local))
+        continue;
+
+      // Bit 0x1 of the category mask is Player.  When the read fails we fall
+      // back to the engine's own predicate rather than dropping the candidate.
+      const auto categories = actorCategories(entry.actor);
+      bool isPlayer = (categories & 0x1u) != 0;
+      if (categories == 0 && g_isPlayer)
+        isPlayer = g_isPlayer(entry.actor);
+      if (!isPlayer)
+        continue;
+
+      ActorBox box{};
+      if (!actorBox(entry.actor, box))
+        continue;
+
+      PlayerInfo info;
+      info.handle = entry.actor;
+      info.feet = box.feet();
+      info.name = playerName(entry.actor);
+      info.valid = true;
+      info.health = load<float>(entry.actor, 0x2C0);      // best effort
+      if (!std::isfinite(info.health) || info.health <= 0.0f)
+        info.health = 20.0f;
+      info.sameSideAsLocal = false;
+      result.push_back(std::move(info));
+    }
+    return result;
+  }
+
+  [[nodiscard]] bool canAttack(const PlayerInfo &target) const override {
+    if (!target.valid)
+      return false;
+    // Never attack a player on the same side (same entity as local player).
+    const auto local = g_localPlayer.load(std::memory_order_relaxed);
+    if (local && mem::untag(local) == mem::untag(target.handle))
+      return false;
+    return true;
+  }
+
+  [[nodiscard]] bool isGliding() const override {
+    const auto local = g_localPlayer.load(std::memory_order_relaxed);
+    if (!local)
+      return false;
+    // Player flags: bit 0 of the player flag word is "fall flying" on this
+    // build family.  We only use it to decide whether deploying is a no-op, so
+    // a wrong answer merely costs one redundant useItem().
+    const auto flags = load<std::uint64_t>(local, 0x9F0);
+    return (flags & 0x1u) != 0;
+  }
+
+  [[nodiscard]] float fallDistance() const override {
+    const auto local = g_localPlayer.load(std::memory_order_relaxed);
+    if (!local)
+      return 0.0f;
+    const float distance = load<float>(local, 0x9E8);
+    return std::isfinite(distance) && distance >= 0.0f ? distance : 0.0f;
+  }
+
+  [[nodiscard]] SlotQuery heldItem() const override {
+    const auto local = g_localPlayer.load(std::memory_order_relaxed);
+    SlotQuery query;
+    if (!local)
+      return query;
+    const auto *inventory = mem::readPtr(local, offsets::kPlayerInventory);
+    if (!inventory)
+      return query;
+    const auto *container = mem::readPtr(inventory, offsets::kPlayerInventoryContainer);
+    if (!container)
+      return query;
+
+    // Hotbar slot 0 is the first element of the container's item vector.
+    const auto range = mem::readRange(container, offsets::kFillingContainerItems,
+                                      offsets::kFillingContainerItems + 8,
+                                      offsets::kItemStackSize);
+    if (range.count() == 0)
+      return query;
+
+    const auto *stack = static_cast<const char *>(range.begin);
+    const auto count = load<std::uint8_t>(stack, offsets::kItemStackCount);
+    if (count == 0)
+      return query;
+
+    query.slot = 0;
+    query.stackCount = count;
+    return query;
+  }
+
+  [[nodiscard]] SlotQuery findItem(std::string_view name, float range) const override {
+    (void)range;
+    SlotQuery query;
+    const auto local = g_localPlayer.load(std::memory_order_relaxed);
+    if (!local)
+      return query;
+    const auto *inventory = mem::readPtr(local, offsets::kPlayerInventory);
+    if (!inventory)
+      return query;
+    const auto *container = mem::readPtr(inventory, offsets::kPlayerInventoryContainer);
+    if (!container)
+      return query;
+
+    const auto items = mem::readRange(container, offsets::kFillingContainerItems,
+                                      offsets::kFillingContainerItems + 8,
+                                      offsets::kItemStackSize);
+    const auto count = std::min<std::size_t>(items.count(), 36);
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto *stack = static_cast<const char *>(items.begin) + i * offsets::kItemStackSize;
+      if (load<std::uint8_t>(stack, offsets::kItemStackCount) == 0)
+        continue;
+      const auto *item = mem::readPtr(stack, offsets::kItemStackItem);
+      const char *id = item ? itemDescription(item) : nullptr;
+      if (id && std::string_view(id).find(name) != std::string_view::npos) {
+        query.slot = static_cast<int>(i);
+        query.stackCount = load<std::uint8_t>(stack, offsets::kItemStackCount);
+        return query;
+      }
+    }
+    return query;
+  }
+
+  bool selectSlot(int slot) override {
+    // Hotbar selection goes through the input layer (the same path a thumb
+    // tap takes), so the engine marks the slot dirty and sends the held-item
+    // packet itself.  Bot::requestSlot() owns that queue.
+    return Bot::instance().requestSlot(slot);
+  }
+
+  bool attack(const PlayerInfo &target) override {
+    if (!g_attackOriginal || !target.handle)
+      return false;
+    // Use the *client* GameMode that we learned from a real attack.  If we have
+    // not seen one yet we refuse: guessing would either do nothing or, worse,
+    // drive the server-side GameMode from the client thread.
+    auto *gameMode = g_attackTarget.load(std::memory_order_relaxed);
+    if (!gameMode || !mem::plausibleObject(gameMode))
+      return false;
+
+    Vec3 hit = target.feet;
+    hit.y += 0.9f;
+    const bool ok = g_attackOriginal(gameMode, const_cast<void *>(target.handle), 1, &hit);
+    if (ok) {
+      g_lastAttackActor.store(const_cast<void *>(target.handle), std::memory_order_relaxed);
+      g_lastAttackMs.store(Bot::nowMs(), std::memory_order_relaxed);
+    }
+    return ok;
+  }
+
+  bool useItemNow() override {
+    if (!g_useItemOriginal || !mem::executable(reinterpret_cast<const void *>(g_useItemOriginal)))
+      return false;
+    if (!g_localPlayer.load(std::memory_order_relaxed))
+      return false;
+    return g_useItemOriginal(g_attackTarget.load(std::memory_order_relaxed));
+  }
+
+  bool useItem() override {
+    // "Use item" is an input action, not a direct engine call: the input layer
+    // is what applies the correct item-use semantics for the current context
+    // (bucket placement, rocket boost, chorus fruit, ...).
+    return Bot::instance().requestUse();
+  }
+
+  bool startFlying() override {
+    // Jumping while an elytra is equipped is what starts flight; the input
+    // bridge owns that write.
+    return Bot::instance().requestJump();
+  }
+
+  void steerMovement(const Vec2 &move, bool jump, bool sprint) override {
+    Bot::instance().setMoveInput(move, jump, sprint);
+  }
+
+  void lookAt(const Vec3 &point) override { Bot::instance().requestLook(point); }
+
+  void toast(std::string_view text) override { Bot::instance().toast(text); }
+
+  void log(int level, std::string_view text) override {
+    Log::raw(level, text);
+  }
+};
+
+EngineAccess gAccess;
+
+} // namespace
+
+// ── Game ───────────────────────────────────────────────────────────────────
+struct Game::Impl {
+  EngineStatus status;
+  Resolved resolved;
+  std::atomic<bool> installed{false};
+};
+
+Game &Game::instance() {
+  static Game game;
+  return game;
+}
+
+Game::Game() : mImpl(new Impl()) {}
+
+bool Game::ready() const { return mImpl->status.ready; }
+
+const EngineStatus &Game::status() const { return mImpl->status; }
+
+IGameAccess &Game::access() { return gAccess; }
+
+ViewRotation Game::viewRotation() const { return gAccess.viewRotation(); }
+
+void Game::onLocalTick() { Bot::instance().onLocalTick(); }
+
+EngineStatus Game::install() {
+  EngineStatus &status = mImpl->status;
+  status = {};
+
+  if (mImpl->installed.load())
+    return status;
+
+  if (!mem::refreshMaps()) {
+    status.detail = "libminecraftpe.so is not mapped yet";
+    Log::w("[gate] {}", status.detail);
+    return status;
+  }
+
+  const auto module = mem::minecraftModule();
+  Log::i("[gate] libminecraftpe.so base={:#x} size={:#x}", module.base, module.size);
+
+  Resolved &r = mImpl->resolved;
+
+  for (const auto &def : sig::kDefinitions) {
+    std::size_t matches = 0;
+    const auto address = scanDefinition(def, matches);
+    if (matches == 1 && address) {
+      r.address[def.id] = address;
+      r.source[def.id] = "scan";
+    } else if (matches > 1) {
+      Log::w("[sig] {} ambiguous ({} matches) - refused", def.name, matches);
+    }
+  }
+
+  // Fingerprint what we found against the known builds, then (only if the
+  // pattern for a required anchor failed) fall back to that build's rva.
+  const auto *profile = matchProfile(r);
+  if (profile) {
+    status.build = profile->name;
+    r.profile = profile;
+    for (const auto &entry : profile->entries) {
+      if (entry.id == sig::Count || entry.rva == 0)
+        continue;
+      if (r.address[entry.id])
+        continue;
+      r.address[entry.id] = module.base + entry.rva;
+      r.source[entry.id] = "rva";
+    }
+  } else {
+    status.build = "unknown";
+  }
+
+  logResolved(r);
+
+  for (const auto &def : sig::kDefinitions) {
+    if (def.required && !r.address[def.id])
+      status.missing.push_back(def.name);
+  }
+
+  if (!r.address[sig::LocalPlayerApplyTurnDelta] || !r.address[sig::GameModeAttack] ||
+      !r.address[sig::NormalTick]) {
+    status.detail = "core anchors unresolved - refusing to run";
+    Log::e("[gate] {}", status.detail);
+    return status;
+  }
+
+  g_isPlayer = reinterpret_cast<IsPlayerFn>(r.fn(sig::ActorIsPlayer));
+  g_fetchNearby = reinterpret_cast<FetchNearbyFn>(r.fn(sig::ActorFetchNearbyActorsSorted));
+
+  if (!g_isPlayer && !status.missing.empty())
+    Log::w("[gate] ActorIsPlayer unavailable - falling back to category bits");
+
+  const bool hookedAttack =
+      pl::memory::hook(r.fn(sig::GameModeAttack),
+                       reinterpret_cast<void *>(&attackDetour),
+                       reinterpret_cast<void **>(&g_attackOriginal),
+                       pl::memory::HookPriority::Normal) == 0;
+
+  const bool hookedTurn =
+      pl::memory::hook(r.fn(sig::LocalPlayerApplyTurnDelta),
+                       reinterpret_cast<void *>(&applyTurnDeltaDetour),
+                       reinterpret_cast<void **>(&g_applyTurnDeltaOriginal),
+                       pl::memory::HookPriority::Normal) == 0;
+
+  const bool hookedTick =
+      pl::memory::hook(r.fn(sig::NormalTick),
+                       reinterpret_cast<void *>(&normalTickDetour),
+                       reinterpret_cast<void **>(&g_normalTickOriginal),
+                       pl::memory::HookPriority::Normal) == 0;
+
+  if (!hookedAttack || !hookedTurn || !hookedTick) {
+    status.detail = "hook installation failed";
+    Log::e("[gate] attack={} turn={} tick={}", hookedAttack, hookedTurn, hookedTick);
+    uninstall();
+    return status;
+  }
+
+  g_resolved.store(true);
+  mImpl->installed.store(true);
+
+  status.ready = true;
+  status.detail = "ready";
+  Log::i("[gate] build={} ready (profile={})", status.build,
+         profile ? profile->name : "none");
+  return status;
+}
+
+void Game::uninstall() {
+  if (!mImpl->installed.exchange(false))
+    return;
+
+  g_resolved.store(false);
+
+  if (g_normalTickOriginal)
+    pl::memory::unhook(mImpl->resolved.fn(sig::NormalTick),
+                       reinterpret_cast<void *>(&normalTickDetour));
+  if (g_applyTurnDeltaOriginal)
+    pl::memory::unhook(mImpl->resolved.fn(sig::LocalPlayerApplyTurnDelta),
+                       reinterpret_cast<void *>(&applyTurnDeltaDetour));
+  if (g_attackOriginal)
+    pl::memory::unhook(mImpl->resolved.fn(sig::GameModeAttack),
+                       reinterpret_cast<void *>(&attackDetour));
+
+  g_normalTickOriginal = nullptr;
+  g_applyTurnDeltaOriginal = nullptr;
+  g_attackOriginal = nullptr;
+
+  g_attackTarget.store(nullptr);
+  g_localPlayer.store(nullptr);
+  g_lastAttackActor.store(nullptr);
+}
+
+} // namespace levimace
