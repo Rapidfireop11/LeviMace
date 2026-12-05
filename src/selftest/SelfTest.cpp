@@ -458,6 +458,9 @@ void testOffsets() {
   check(kActorHurtTime == 0x1B4, "Actor::mHurtTime");
   check(kActorCategories == 0x220, "Actor::mCategories");
   check(kEntityContext == 0x8, "Actor::mEntityContext");
+  check(kActorEntityData == 0x140, "Actor::mEntityData");
+  check(kDataItemType == 0x8 && kDataItemId == 0xA && kDataItemValue == 0xC,
+        "DataItem layout");
 
   // The AABB component is reached through the builtin component index, never
   // through a hand-written 0x230: 0x228 + 8 must stay the derived value.
@@ -479,6 +482,11 @@ void testOffsets() {
   // `ldr x0,[x19,#8]` immediately followed by a call that reads [x0,#0x1F0],
   // which is Actor::mLevel).
   check(kGameModePlayer == 0x8, "GameMode owning player");
+
+  // Values no reference table covers are kept few and bounded by the checks
+  // below: the mod must degrade, not act, if they are wrong.
+  check(kPlayerFallDistance > kPlayerInventory && kPlayerFallDistance < 0x2000,
+        "fall distance lives inside the Player object");
 
   // MoveInput: the analog vector the movement solver reads is mMove at +0x24.
   // +0x54 is mCameraOrientation (a Vec3); writing movement there turns the

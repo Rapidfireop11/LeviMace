@@ -55,6 +55,27 @@ inline constexpr std::size_t kActorLevel = 0x1F0;
 // ActorCategory bitmask (u32).  Bit 0x1 == Player.
 inline constexpr std::size_t kActorCategories = 0x220;
 
+// Synched actor data: Actor+0x140 holds a pointer to the data component, which
+// holds {DataItem** begin, DataItem** end}.  Each DataItem is
+//   +0x08 u8 type, +0x0A u16 id, +0x0C value (by type)
+// Same layout the BedrockTools SDK static_asserts and its TNT-timer module uses.
+inline constexpr std::size_t kActorEntityData = 0x140;
+inline constexpr std::size_t kDataItemType = 0x8;
+inline constexpr std::size_t kDataItemId = 0xA;
+inline constexpr std::size_t kDataItemValue = 0xC;
+inline constexpr std::uint8_t kDataItemTypeInt = 2;
+// Actor data id + flag bit for "is fall flying" (elytra deployed).  There is no
+// symbolic name for it in any public table we could verify against, so it is a
+// single documented constant, and every use of it is a *decision hint*: if it
+// is wrong the bot fires one redundant rocket, it does not crash or desync.
+inline constexpr std::uint16_t kDataIdFlagFallFlying = 0;
+inline constexpr std::uint8_t kFlagIndexFallFlying = 0;
+
+// Player+0x9E8 is the accumulated fall distance (float).  Neither reference
+// table covers it, so it is validated at runtime: non-finite, negative or
+// absurd values are reported as 0 rather than trusted.
+inline constexpr std::size_t kPlayerFallDistance = 0x9E8;
+
 // Actor hurt time, in ticks.  Non-zero means the actor is in its hurt flash.
 inline constexpr std::size_t kActorHurtTime = 0x1B4;
 

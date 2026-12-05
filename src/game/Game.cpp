@@ -418,6 +418,44 @@ const sig::BuildProfile *matchProfile(const Resolved &r) {
   return nullptr;
 }
 
+// Reads an actor's synched flag word (Actor data id holding a uint64 bitmask).
+// Returns nullptr when the data component, the slot or the type is not what we
+// expect, so callers can stay neutral instead of trusting a wrong number.
+const std::uint64_t *synchedFlag(const void *actor, std::uint16_t dataId) {
+  const void *wrapper = mem::readPtr(actor, offsets::kActorEntityData);
+  if (!wrapper)
+    return nullptr;
+  const void *component = mem::readPtr(wrapper, 0);
+  if (!component)
+    return nullptr;
+
+  void *const *begin = nullptr;
+  void *const *end = nullptr;
+  __builtin_memcpy(&begin, component, sizeof(begin));
+  __builtin_memcpy(&end, static_cast<const char *>(component) + sizeof(void *), sizeof(end));
+  if (!begin || !end || end <= begin || !mem::readable(begin, sizeof(void *)))
+    return nullptr;
+
+  const auto count = static_cast<std::size_t>(end - begin);
+  if (dataId >= count)
+    return nullptr;
+  const void *item = begin[dataId];
+  if (!item || !mem::readable(item, offsets::kDataItemValue + 8))
+    return nullptr;
+
+  std::uint8_t type = 0;
+  std::uint16_t id = 0;
+  __builtin_memcpy(&type, static_cast<const char *>(item) + offsets::kDataItemType, sizeof(type));
+  __builtin_memcpy(&id, static_cast<const char *>(item) + offsets::kDataItemId, sizeof(id));
+  if (id != dataId)
+    return nullptr;
+  // Flags are an int64 data item; anything else here means the slot moved.
+  if (type != offsets::kDataItemTypeInt)
+    return nullptr;
+  return reinterpret_cast<const std::uint64_t *>(static_cast<const char *>(item) +
+                                                 offsets::kDataItemValue);
+}
+
 // ── the IGameAccess implementation ─────────────────────────────────────────
 class EngineAccess final : public IGameAccess {
 public:
@@ -529,19 +567,23 @@ public:
     const auto local = g_localPlayer.load(std::memory_order_relaxed);
     if (!local)
       return false;
-    // Player flags: bit 0 of the player flag word is "fall flying" on this
-    // build family.  We only use it to decide whether deploying is a no-op, so
-    // a wrong answer merely costs one redundant useItem().
-    const auto flags = load<std::uint64_t>(local, 0x9F0);
-    return (flags & 0x1u) != 0;
+    // "Fall flying" is a flag inside synched actor data, not a plain field, so
+    // it is read through the data component (verified layout, see Offsets.hpp)
+    // rather than at a guessed Actor offset.
+    const auto flag = synchedFlag(local, offsets::kDataIdFlagFallFlying);
+    return flag && (*flag & (1u << offsets::kFlagIndexFallFlying)) != 0;
   }
 
   [[nodiscard]] float fallDistance() const override {
     const auto local = g_localPlayer.load(std::memory_order_relaxed);
     if (!local)
       return 0.0f;
-    const float distance = load<float>(local, 0x9E8);
-    return std::isfinite(distance) && distance >= 0.0f ? distance : 0.0f;
+    const float distance = load<float>(local, offsets::kPlayerFallDistance);
+    // Never act on a nonsense fall distance; the caller treats 0 as "not
+    // falling", which is the safe direction.
+    if (!std::isfinite(distance) || distance < 0.0f || distance > 4096.0f)
+      return 0.0f;
+    return distance;
   }
 
   [[nodiscard]] SlotQuery heldItem() const override {
