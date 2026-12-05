@@ -723,17 +723,25 @@ bool Bot::holdItem(std::string_view itemId, int slot, std::uint64_t &lastRequest
   if (slot < 0 || slot >= offsets::kHotbarSlots)
     return false;
 
-  // Already holding it: nothing to do, nothing to send.
-  if (!itemId.empty()) {
+  // "Is the wanted item in hand?" is the only honest measure of success, both
+  // before asking (nothing to do) and after (the server has echoed the switch).
+  const auto inHand = [&access, itemId] {
+    if (itemId.empty())
+      return false;
     const auto held = access.heldItem();
-    if (!held.name.empty() && held.name.find(itemId) != std::string::npos)
-      return true;
-  }
+    return !held.name.empty() && held.name.find(itemId) != std::string::npos;
+  };
+
+  if (inHand())
+    return true;
 
   // Off by the player's choice: they own the selection.
   if (!config().autoSelectSlot)
     return false;
 
+  // Rate limited, so a per-tick caller cannot turn into a packet flood.  The
+  // request is repeated (at most 4x/s) until the echoed state shows the item in
+  // hand, which is what covers a dropped packet or a slow round trip.
   const auto now = nowMs();
   if (now - lastRequestMs >= kSlotRequestIntervalMs) {
     lastRequestMs = now;
@@ -743,14 +751,7 @@ bool Bot::holdItem(std::string_view itemId, int slot, std::uint64_t &lastRequest
     }
   }
 
-  // Success this tick still requires the item to be in hand, which can only
-  // happen after the server echoes the selection.
-  if (!itemId.empty()) {
-    const auto held = access.heldItem();
-    if (!held.name.empty() && held.name.find(itemId) != std::string::npos)
-      return true;
-  }
-  return false;
+  return inHand();
 }
 
 bool Bot::ensureMace() {
