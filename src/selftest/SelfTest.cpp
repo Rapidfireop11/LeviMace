@@ -653,6 +653,32 @@ void testHighlightConfig() {
   check(config.autoSelectSlot, "automatic slot switching is on by default");
 }
 
+// ── the feature inventory the docs promise ─────────────────────────────────
+// This is the guard against a capability being silently dropped again: every
+// user-visible feature the README ships must have the config keys it needs and
+// the offsets it depends on.
+void testFeatureInventory() {
+  using namespace levimace;
+
+  // ESP: config keys exist, and the render path has the offsets it needs.
+  const Config config;
+  check(config.highlightRange > 0.0f, "ESP has a range");
+  check(offsets::kScreenContextTessellator != 0, "ESP knows where the Tessellator is");
+  check(offsets::kLevelRendererPlayer != 0, "ESP knows where the level renderer player is");
+  check(offsets::kCameraPosition != 0, "ESP knows where the camera position is");
+  check(offsets::kOverlayMeshDataSize == 0x58, "ESP reserves the engine's mesh scratch");
+  check(offsets::kPrimitiveLines == 4, "ESP draws line primitives");
+
+  // Slot switching: the packet path has everything it needs.
+  check(offsets::kPlayerHotbarPacketId == 0x30, "slot switching has the packet id");
+  check(offsets::kPacketPayloadOffset >= 0x30, "slot switching writes past the packet base");
+  check(offsets::kInventoryWindowId == 0, "slot switching targets the inventory window");
+  check(config.autoSelectSlot, "slot switching is enabled by default");
+
+  // The highlight renderer must be wired for the boxes the bot publishes.
+  check(Highlight::kVerticesPerBox == 24, "the ESP vertex count matches the box geometry");
+}
+
 int main() {
   std::printf("LeviMace self-test\n");
 
@@ -670,6 +696,7 @@ int main() {
   testHighlightGeometry();
   testHotbarLayout();
   testHighlightConfig();
+  testFeatureInventory();
 
   std::printf("%d checks, %d failures\n", gChecks, gFailures);
   return gFailures == 0 ? 0 : 1;

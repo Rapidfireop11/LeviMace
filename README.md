@@ -69,13 +69,19 @@ Output: `build-arm64-v8a/levimace-1.0.0-arm64-v8a.levipack`.
 pip install ziglang
 ./scripts/build-zig.sh             # -> build-zig/libLeviMace.so
 ./scripts/package.sh build-zig/libLeviMace.so
+./scripts/stage-mod.sh             # -> mods/levimace/ (the unpacked form)
 ```
+
+`scripts/stage-mod.sh` produces the folder that goes **inside** LeviLauncher's
+`mods/` directory — `mods/levimace/{manifest.json,libLeviMace.so,icon.png,config/}`
+— by unpacking the archive you just built, so the two can never disagree.
 
 ### Tests
 
 ```bash
 cmake -S . -B build-host && cmake --build build-host --target levimace_selftest
-./build-host/levimace_selftest     # 183 checks over damage, aim, timing, config
+./build-host/levimace_selftest     # 429 checks over damage, aim, timing, config,
+                                   # anchors, highlight geometry and the hotbar layout
 ```
 
 CI runs the tests and the Android build on every push.
@@ -214,7 +220,7 @@ src/
   ui/Hud, ui/Menu          overlay + Mod Menu modules
   selftest/                host tests
 packaging/                 manifest template, icon, default config
-scripts/                   build.sh, build-zig.sh, package.sh
+scripts/                   build.sh, build-zig.sh, package.sh, stage-mod.sh
 third_party/               fmt (for preloader's headers), nlohmann/json
 ```
 

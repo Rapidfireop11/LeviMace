@@ -55,7 +55,8 @@ manifest = {
     "description": (
         "Automated mace combat for Minecraft Bedrock on Android: elytra tower, "
         "dive, smash, wind-burst chains and water-bucket recovery, with humanised "
-        "aim and timing. Client side, works on servers."
+        "aim and timing. Selects the mace slot automatically and highlights "
+        "nearby players in world space. Client side, works on servers."
     ),
     "version": version,
     "entry": "libLeviMace.so",
