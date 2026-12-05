@@ -59,6 +59,9 @@ bool LeviMaceMod::load(pl::mod::ModContext &context) {
   std::filesystem::create_directories(context.dataDir(), ec);
   std::filesystem::create_directories(context.configDir(), ec);
 
+  // Everything the mod writes (log, learned build fingerprints) goes here.
+  Game::setDataDir(context.dataDir());
+
   // Mirror the log to a file the player can share without adb.
   Log::attachFile((context.dataDir() / "levimace.log").string());
 
@@ -95,9 +98,16 @@ bool LeviMaceMod::enable(pl::mod::ModContext &context) {
     for (const auto &missing : status.missing)
       Log::e("[gate] missing anchor: {}", missing);
     if (context.modRootPath().has_parent_path()) {
-      writeFile(context.dataDir() / "unsupported_build.txt",
-                "LeviMace did not start on this Minecraft build.\n"
-                "build: " + status.build + "\ndetail: " + status.detail + "\n");
+      std::string report = "LeviMace did not start on this Minecraft build.\n";
+      report += "build: " + status.build + "\n";
+      report += "detail: " + status.detail + "\n";
+      if (!status.missing.empty()) {
+        report += "unresolved anchors:\n";
+        for (const auto &name : status.missing)
+          report += "  - " + name + "\n";
+      }
+      report += "\nSee docs/COMPATIBILITY.md for how to add this build.\n";
+      writeFile(context.dataDir() / "unsupported_build.txt", report);
     }
     // Still register the UI so the player can see *why* it is not working.
     Menu::instance().registerUi(context.id(), false, status);

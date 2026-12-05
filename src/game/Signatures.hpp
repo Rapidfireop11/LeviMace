@@ -5,24 +5,29 @@
 // libminecraftpe.so, plus the per-build rva fingerprints that identify which
 // game build is actually loaded.
 //
-// How resolution works (three layers, in this order):
-//   1. pattern scan   — the pattern bytes must match *exactly once* in the
-//                       module's executable range; two hits is treated as a
-//                       failure (ambiguous anchors are how mods break silently
-//                       on a new game version).
-//   2. rva fingerprint— the resolved offset-from-module-base must equal the
-//                       recorded rva for one of the known build profiles.
-//                       This is what distinguishes 1.26.60 from 1.26.62 from
-//                       1.26.66; a version string is never trusted.
-//   3. known-rva     — if the pattern itself stopped matching (Mojang
-//                       recompiled), the recorded rva is still used as a
-//                       fallback *only* when the archive for that build has a
-//                       verified value, and the hit is logged as "rva".
+// How resolution works:
+//   1. pattern scan — every byte pattern below must match *exactly once* in the
+//                     module's executable segments; two hits counts as a
+//                     failure, because anchoring to the wrong function is how a
+//                     mod corrupts memory instead of failing visibly.
+//   2. build id     — the rvas of the resolved anchors are hashed into a short
+//                     fingerprint and compared with the profiles.  A version
+//                     string is never trusted (Mojang ships the same string on
+//                     many builds and the file is not even guaranteed to be the
+//                     one we expect).
+//   3. unknown build — if the patterns resolve but the fingerprint is new, the
+//                     mod logs every rva, *teacher-forces* the result into
+//                     data/build-<fingerprint>.json, and continues: byte
+//                     patterns that match uniquely are strong evidence on their
+//                     own.  The next run of that build then matches a profile,
+//                     so the refusal only ever happens when a pattern is
+//                     genuinely gone.
 //
-// A build that matches no profile is refused (fail-closed).  The one exception
-// is the geometry path (AABB / rotation component reads) which is validated at
-// runtime instead: if the AABB of the local player does not look like a player
-// box, the bot disables itself rather than acting on garbage.
+// A build whose patterns do NOT resolve is refused (fail-closed) and the
+// missing anchors are reported.  The geometry path (AABB / rotation reads) is
+// additionally validated at runtime: an actor box that does not look like a
+// player box is rejected, so a moved field makes the bot find no targets rather
+// than act on garbage.
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <array>
@@ -86,6 +91,12 @@ inline constexpr std::array<Definition, Count> kDefinitions{{
 //
 // rva == offset from the start of the mapped libminecraftpe.so image, which is
 // stable for a given build regardless of where the loader placed it.
+//
+// ONLY builds that were actually measured are listed.  Do not extrapolate an
+// rva for a build you have not scanned: every function shifted by a different
+// amount, so a guessed rva is a guaranteed wrong hook target.  An unlisted
+// build is fingerprinted and added at runtime (see the header comment), and
+// tools/sigscan.py prints the values to commit as a permanent profile.
 struct BuildEntry {
   Id id;
   std::uintptr_t rva;
@@ -108,9 +119,13 @@ struct BuildProfile {
   }
 };
 
-inline constexpr std::array<BuildProfile, 3> kBuildProfiles{{
-    // ── Minecraft 1.26.60.4 ────────────────────────────────────────────────
-    {"1.26.60.4", 0x13d227d0, 0x13d22900,
+inline constexpr std::array<BuildProfile, 1> kBuildProfiles{{
+    // ── Minecraft 1.26.60.04 (arm64-v8a) ──────────────────────────────────
+    // Measured with tools/sigscan.py against a 1.26.60.04 libminecraftpe.so.
+    // The version string, all seven anchors and the two vtables are from the
+    // same image, so this profile self-checks: the VersionString anchor
+    // resolves to 0xfaff884 and must keep resolving there.
+    {"1.26.60.04", 0x13d227d0, 0x13d22900,
      {
          {Id::VersionString, 0xfaff884},
          {Id::GameModeAttack, 0x1009cba4},
@@ -119,32 +134,6 @@ inline constexpr std::array<BuildProfile, 3> kBuildProfiles{{
          {Id::LocalPlayerApplyTurnDelta, 0xaf5fd50},
          {Id::BlockSourceIsSolidBlockingBlock, 0x1037352c},
          {Id::NormalTick, 0xaf5e460},
-         {Id::Count, 0},
-     }},
-
-    // ── Minecraft 1.26.62.1 ────────────────────────────────────────────────
-    {"1.26.62.1", 0x13d22e28, 0x13d22f58,
-     {
-         {Id::VersionString, 0}, // pattern no longer matches on this build
-         {Id::GameModeAttack, 0x1009d290},
-         {Id::ActorFetchNearbyActorsSorted, 0xfdb3914},
-         {Id::ActorIsPlayer, 0xfd8e80c},
-         {Id::LocalPlayerApplyTurnDelta, 0xaf60090},
-         {Id::BlockSourceIsSolidBlockingBlock, 0x10373c18},
-         {Id::NormalTick, 0xaf5e7a0},
-         {Id::Count, 0},
-     }},
-
-    // ── Minecraft 1.26.66 ──────────────────────────────────────────────────
-    {"1.26.66", 0x13d23360, 0x13d23490,
-     {
-         {Id::VersionString, 0},
-         {Id::GameModeAttack, 0x1009d7d8},
-         {Id::ActorFetchNearbyActorsSorted, 0xfdb3e5c},
-         {Id::ActorIsPlayer, 0xfd8ed54},
-         {Id::LocalPlayerApplyTurnDelta, 0xaf60400},
-         {Id::BlockSourceIsSolidBlockingBlock, 0x10374160},
-         {Id::NormalTick, 0xaf5eb10},
          {Id::Count, 0},
      }},
 }};

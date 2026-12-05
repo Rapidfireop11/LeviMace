@@ -21,19 +21,29 @@
 namespace levimace::offsets {
 
 // ── Actor ──────────────────────────────────────────────────────────────────
-// VERIFIED 1.26.60 / 1.26.62 / 1.26.66 (arm64-v8a)
-// AABBShapeComponent*: the pointed-to block starts with AABB{min.xyz, max.xyz}.
-// The *component* is authoritative for position: feet = min.y, horizontal
-// centre = (min+max)/2.  Never use the state-vector component for position -
-// on the local player it returns eye position (feet + 1.62) and using it puts
-// the whole aim 1.62 blocks low.
-inline constexpr std::size_t kActorAabbComponent = 0x230;
+// VERIFIED on 1.26.60.04 (arm64-v8a).  Every value below agrees with two
+// independent sources: the open BedrockTools SDK's offset table (vendored in
+// tools/reference) and the offset table of the shipping native CombatAssist mod
+// for the same build.  tools/check-offsets.py diffs them mechanically.
+//
+// State vector component (position/velocity).  Used for vertical velocity and
+// as the anchor for the builtin component table (see below).
+inline constexpr std::size_t kActorStateVectorComponent = 0x228;
+
+// AABBShapeComponent*: NOT at a fixed Actor offset.  The engine reads it as
+//     *(void**)(actor + kActorStateVectorComponent + kBuiltinAabbComponent)
+// i.e. 0x230 = 0x228 + 8, where 8 is the AABBShapeComponent's *builtin
+// component index*.  Keeping both numbers separate is deliberate: the 8 is a
+// component id, not an offset, and it survives a build that moves the builtin
+// table.  The pointed-to block starts with AABB{min.xyz, max.xyz}.
+// Position comes from here, never from the state vector: feet = min.y,
+// horizontal centre = (min+max)/2.  On the local player the state vector's
+// first Vec3 is *eye* position, so using it puts the aim 1.62 blocks low.
+inline constexpr std::size_t kBuiltinAabbComponent = 8;
+inline constexpr std::size_t kActorAabbComponent = kActorStateVectorComponent + kBuiltinAabbComponent;
 
 // ActorRotationComponent*: Vec2{pitch, yaw} in degrees.
 inline constexpr std::size_t kActorRotationComponent = 0x238;
-
-// State vector component (position/velocity).  Used for vertical velocity.
-inline constexpr std::size_t kActorStateVectorComponent = 0x228;
 
 // Dimension* and BlockSource* (Dimension + 0xD0).
 inline constexpr std::size_t kActorDimension = 0x1E0;
@@ -48,7 +58,19 @@ inline constexpr std::size_t kActorCategories = 0x220;
 // Actor hurt time, in ticks.  Non-zero means the actor is in its hurt flash.
 inline constexpr std::size_t kActorHurtTime = 0x1B4;
 
+// ── EntityContext ──────────────────────────────────────────────────────────
+// Actor+0x8 is an *embedded* EntityContext (not a pointer):
+//   +0x00 EntityRegistry&  +0x08 entt registry*  +0x10 EntityId
+// EntityId packs an 18-bit entity index and a 14-bit generation.
+inline constexpr std::size_t kEntityContext = 0x8;
+inline constexpr std::size_t kContextRegistry = 0x8;
+inline constexpr std::size_t kContextEntity = 0x10;
+
 // ── Player ─────────────────────────────────────────────────────────────────
+// Player+0xB28 is an std::string holding the display name (libc++ short/long
+// layout; see Game.cpp playerName()).  VERIFIED (BedrockTools Player::mName).
+inline constexpr std::size_t kPlayerName = 0xB28;
+// Player+0x590 is the PlayerInventory; +0xB8 reaches its FillingContainer.
 // GameMode* owned by a player.
 inline constexpr std::size_t kPlayerGameMode = 0xA08;
 // PlayerInventory (Container*) ...

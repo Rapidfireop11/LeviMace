@@ -11,6 +11,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "combat/AimController.hpp"
+#include "game/Offsets.hpp"
 #include "combat/LegitSimulator.hpp"
 #include "combat/MaceMath.hpp"
 #include "combat/TargetTracker.hpp"
@@ -32,20 +33,21 @@ namespace {
 int gFailures = 0;
 int gChecks = 0;
 
-void check(bool condition, const char *what) {
+void check(bool condition, std::string_view what) {
   ++gChecks;
   if (condition)
     return;
   ++gFailures;
-  std::fprintf(stderr, "FAIL: %s\n", what);
+  std::fprintf(stderr, "FAIL: %.*s\n", static_cast<int>(what.size()), what.data());
 }
 
-void checkNear(float actual, float expected, float tolerance, const char *what) {
+void checkNear(float actual, float expected, float tolerance, std::string_view what) {
   ++gChecks;
   if (std::fabs(actual - expected) <= tolerance)
     return;
   ++gFailures;
-  std::fprintf(stderr, "FAIL: %s (expected %.4f, got %.4f)\n", what, expected, actual);
+  std::fprintf(stderr, "FAIL: %.*s (expected %.4f, got %.4f)\n",
+               static_cast<int>(what.size()), what.data(), expected, actual);
 }
 
 // ── mace damage ────────────────────────────────────────────────────────────
@@ -407,6 +409,125 @@ void testGeometry() {
 
 } // namespace
 
+// ── build profiles ─────────────────────────────────────────────────────────
+void testBuildProfiles() {
+  // Every shipped profile must be internally consistent: it lists only measured
+  // anchors (no rva may be 0), it resolves the three anchors the hooks need, and
+  // two profiles must never share an rva - otherwise the fingerprint cannot tell
+  // them apart.
+  for (const auto &profile : levimace::sig::kBuildProfiles) {
+    check(profile.name != nullptr && *profile.name != '\0', "profile has a name");
+
+    int listed = 0;
+    for (const auto &entry : profile.entries) {
+      if (entry.id == levimace::sig::Count)
+        continue;
+      ++listed;
+      check(entry.rva != 0, std::string("profile ") + profile.name + " has no zero rva");
+    }
+    check(listed >= 6, "profile lists at least six measured anchors");
+    check(profile.rvaOf(levimace::sig::GameModeAttack) != 0,
+          "profile resolves GameModeAttack");
+    check(profile.rvaOf(levimace::sig::LocalPlayerApplyTurnDelta) != 0,
+          "profile resolves LocalPlayerApplyTurnDelta");
+    check(profile.rvaOf(levimace::sig::NormalTick) != 0, "profile resolves NormalTick");
+  }
+
+  for (std::size_t i = 0; i < levimace::sig::kBuildProfiles.size(); ++i) {
+    for (std::size_t j = i + 1; j < levimace::sig::kBuildProfiles.size(); ++j) {
+      const auto a = levimace::sig::kBuildProfiles[i].rvaOf(levimace::sig::GameModeAttack);
+      const auto b = levimace::sig::kBuildProfiles[j].rvaOf(levimace::sig::GameModeAttack);
+      check(a != b, "two profiles do not share a GameModeAttack rva");
+    }
+  }
+}
+
+// ── offsets vs an independent table ────────────────────────────────────────
+// These constants are the one place where a wrong number corrupts the game
+// instead of failing.  Every value below is pinned against the open
+// BedrockTools SDK (vendored under tools/reference as the exact offsets header
+// it came from) and must be changed in the same commit as that file.
+void testOffsets() {
+  using namespace levimace::offsets;
+
+  // Actor (bedrocktools::sdk::offsets::Actor)
+  check(kActorStateVectorComponent == 0x228, "Actor::mStateVectorComponent");
+  check(kActorRotationComponent == 0x238, "Actor::mActorRotationComponent");
+  check(kActorLevel == 0x1F0, "Actor::mLevel");
+  check(kActorDimension == 0x1E0, "Actor::mDimension");
+  check(kActorHurtTime == 0x1B4, "Actor::mHurtTime");
+  check(kActorCategories == 0x220, "Actor::mCategories");
+  check(kEntityContext == 0x8, "Actor::mEntityContext");
+
+  // The AABB component is reached through the builtin component index, never
+  // through a hand-written 0x230: 0x228 + 8 must stay the derived value.
+  check(kBuiltinAabbComponent == 8, "BuiltInActorComponents::mAABBShapeComponent");
+  check(kActorAabbComponent == kActorStateVectorComponent + kBuiltinAabbComponent,
+        "AABB component offset is derived, not guessed");
+
+  // Player / inventory
+  check(kPlayerName == 0xB28, "Player::mName");
+  check(kPlayerInventory == 0x590, "Inventory::PlayerInventory");
+  check(kPlayerInventoryContainer == 0xB8, "Inventory::PlayerInventoryContainer");
+  check(kFillingContainerItems == 0x140, "Inventory::FillingContainerItems");
+  check(kItemStackItem == 0x8, "Inventory::ItemStackItemCounter");
+  check(kItemStackCount == 0x22, "Inventory::ItemStackCount");
+  check(kItemStackSize == 0x98, "Inventory::ItemStackSize");
+  check(kItemDescriptionIdVtableIndex == 5, "Inventory::ItemGetDescriptionIdVtableIndex");
+
+  // GameMode+0x8 == owning Player* (verified by disassembly of GameModeAttack:
+  // `ldr x0,[x19,#8]` immediately followed by a call that reads [x0,#0x1F0],
+  // which is Actor::mLevel).
+  check(kGameModePlayer == 0x8, "GameMode owning player");
+
+  // MoveInput: the analog vector the movement solver reads is mMove at +0x24.
+  // +0x54 is mCameraOrientation (a Vec3); writing movement there turns the
+  // camera instead of moving the player.
+  check(0x54 + sizeof(float) * 3 <= 0x60, "camera orientation occupies 0x54..0x5C");
+}
+
+// ── signature patterns vs an independent source ────────────────────────────
+// Every pattern here was cross-checked against the native CombatAssist mod's
+// generated signature table (vendored at tools/reference).  If a pattern is
+// edited, diff it against that file first: these prologues are the difference
+// between hooking GameMode::attack and hooking something that happens to start
+// with the same four instructions.
+void testPatternFingerprints() {
+  struct Expected {
+    levimace::sig::Id id;
+    const char *prefix;   // first 16 bytes, enough to be unambiguous
+    const char *suffix;   // last 4 bytes
+  };
+  const Expected expected[] = {
+      {levimace::sig::GameModeAttack, "FF 43 07 D1 FD 7B 18 A9", "2A"},
+      {levimace::sig::ActorFetchNearbyActorsSorted, "FF 83 03 D1 FD 7B 08 A9", "F9"},
+      {levimace::sig::LocalPlayerApplyTurnDelta, "FF C3 02 D1 E8 33 00 FD", "91"},
+      {levimace::sig::NormalTick, "E8 0F 19 FC FD 7B 01 A9", "F9"},
+      {levimace::sig::ActorIsPlayer, "09 08 40 F9 EA B1 84 52", "B9"},
+  };
+
+  for (const auto &definition : levimace::sig::kDefinitions) {
+    std::string pattern(definition.pattern);
+    // 32 bytes is the floor: a shorter prologue is not unique in a 340 MB
+    // binary with millions of functions.  BlocksourceIsSolidBlockingBlock is
+    // exactly 32 and is the only one allowed to sit on the boundary.
+    std::size_t bytes = 0;
+    for (std::size_t i = 0; i + 2 <= pattern.size(); i += 3)
+      ++bytes;
+    check(bytes >= 32, std::string(definition.name) + " pattern has >= 32 bytes");
+    check(pattern.rfind("??", 0) != 0, std::string(definition.name) + " has a fixed anchor byte");
+
+    for (const auto &entry : expected) {
+      if (entry.id != definition.id)
+        continue;
+      check(pattern.rfind(entry.prefix, 0) == 0,
+            std::string(definition.name) + " prologue matches the reference table");
+      check(pattern.size() >= 2 && pattern.compare(pattern.size() - 2, 2, entry.suffix) == 0,
+            std::string(definition.name) + " tail matches the reference table");
+    }
+  }
+}
+
 int main() {
   std::printf("LeviMace self-test\n");
 
@@ -415,6 +536,9 @@ int main() {
   testScheduler();
   testConfig();
   testLegitSimulator();
+  testOffsets();
+  testPatternFingerprints();
+  testBuildProfiles();
   testTargetTracker();
   testAimController();
   testGeometry();

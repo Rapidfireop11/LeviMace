@@ -35,7 +35,7 @@ set(MOD_LIBRARY_NAME "LeviMace" CACHE STRING "Native library name (lib<name>.so)
 set(LEVI_PRELOADER_TAG "0.2.3" CACHE STRING "Preloader release the mod is built against")
 
 set(MOD_MINECRAFT_VERSIONS
-    "[\"1.26.60.*\", \"1.26.62.*\", \"1.26.66.*\"]"
+    "[\"1.26.60.*\"]"
     CACHE STRING "Raw JSON array for manifest.json minecraft_versions")
 
 # ── dependencies ───────────────────────────────────────────────────────────

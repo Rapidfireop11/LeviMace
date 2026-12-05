@@ -30,7 +30,7 @@ works on servers exactly like playing normally does.
    what it is doing.
 
 Requires an arm64 phone, Android 9+, and the Minecraft Bedrock versions listed in
-`packaging/manifest.json.in` (1.26.60 / 1.26.62 / 1.26.66 — see
+`packaging/manifest.json.in` (1.26.60 — see
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for how the version gate works).
 
 ### Where the files live

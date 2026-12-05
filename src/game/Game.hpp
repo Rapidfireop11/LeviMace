@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -74,7 +75,7 @@ public:
 // Implemented in Game.cpp.  Called once from the mod's enable().
 struct EngineStatus {
   bool ready{};
-  std::string build;               // e.g. "1.26.66" or "unknown"
+  std::string build;               // profile name, "unlisted", or empty
   std::vector<std::string> missing; // unresolved anchors, human readable
   std::string detail;
 };
@@ -82,6 +83,11 @@ struct EngineStatus {
 class Game final : public IEngineView {
 public:
   static Game &instance();
+
+  // Directory the mod writes to (log, learned build files).  Set once by
+  // LeviMaceMod::load(); empty means "do not write anything".
+  static void setDataDir(std::filesystem::path dir);
+  [[nodiscard]] static const std::filesystem::path &dataDir();
 
   // Resolve anchors and install the three hooks.  Idempotent.
   EngineStatus install();

@@ -44,12 +44,17 @@
 
 #include <android/log.h>
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <sstream>
 #include <span>
 #include <string>
 #include <vector>
@@ -209,8 +214,9 @@ bool sameSideGameMode(void *gameMode) {
 
 std::string playerName(const void *player) {
   // Player+0xB28 is a std::string.  Read defensively: libc++ string is
-  // {char* data, size_t size, size_t capacity|flag}.
-  const auto *field = static_cast<const char *>(player) + 0xB28;
+  // {char* data, size_t size, size_t capacity|flag}, with short strings living
+  // inline in the object.
+  const auto *field = static_cast<const char *>(player) + offsets::kPlayerName;
   std::uintptr_t dataPtr = 0;
   std::size_t size = 0;
   if (!mem::readable(field, 24))
@@ -347,6 +353,48 @@ std::uintptr_t scanDefinition(const sig::Definition &def, std::size_t &matchesOu
 
   matchesOut = context.matches;
   return context.address;
+}
+
+// A build whose patterns all resolved but whose fingerprint is new: record the
+// rvas we measured so the next launch recognises it, and so the user can commit
+// them as a permanent profile.  This is deliberately *not* a silent "assume it
+// is fine": the file is written, the log says exactly what was learned, and the
+// only thing we trust is a byte pattern that matched uniquely.
+void learnBuild(const Resolved &r, const mem::ModuleInfo &module) {
+  std::uint64_t fingerprint = 1469598103934665603ull; // FNV-1a
+  for (const auto &def : sig::kDefinitions) {
+    const auto rva = r.address[def.id] ? mem::toRva(r.address[def.id]) : 0;
+    for (int byte = 0; byte < 8; ++byte) {
+      fingerprint ^= (rva >> (byte * 8)) & 0xff;
+      fingerprint *= 1099511628211ull;
+    }
+  }
+
+  const auto path = Game::dataDir() / ("build-" + std::to_string(fingerprint & 0xffffffull) + ".json");
+  if (std::filesystem::exists(path))
+    return;
+
+  nlohmann::json json;
+  json["fingerprint"] = fingerprint;
+  json["moduleBase"] = module.base;
+  json["moduleSize"] = module.size;
+  for (const auto &def : sig::kDefinitions) {
+    if (!r.address[def.id])
+      continue;
+    std::ostringstream rva;
+    rva << "0x" << std::hex << mem::toRva(r.address[def.id]);
+    json[def.name] = rva.str();
+  }
+
+  std::error_code error;
+  std::filesystem::create_directories(path.parent_path(), error);
+  std::ofstream stream(path);
+  if (!stream) {
+    Log::w("[gate] could not write {}", path.string());
+    return;
+  }
+  stream << json.dump(2) << "\n";
+  Log::i("[gate] learned an unknown build, wrote {} - please report this file", path.string());
 }
 
 const sig::BuildProfile *matchProfile(const Resolved &r) {
@@ -639,6 +687,15 @@ bool Game::ready() const { return mImpl->status.ready; }
 
 const EngineStatus &Game::status() const { return mImpl->status; }
 
+std::filesystem::path &dataDirStorage() {
+  static std::filesystem::path dir;
+  return dir;
+}
+
+void Game::setDataDir(std::filesystem::path dir) { dataDirStorage() = std::move(dir); }
+
+const std::filesystem::path &Game::dataDir() { return dataDirStorage(); }
+
 IGameAccess &Game::access() { return gAccess; }
 
 ViewRotation Game::viewRotation() const { return gAccess.viewRotation(); }
@@ -689,7 +746,8 @@ EngineStatus Game::install() {
       r.source[entry.id] = "rva";
     }
   } else {
-    status.build = "unknown";
+    status.build = "unlisted";
+    learnBuild(r, module);
   }
 
   logResolved(r);

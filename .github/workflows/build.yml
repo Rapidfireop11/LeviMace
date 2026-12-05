@@ -22,6 +22,17 @@ jobs:
       - name: Run the self-test
         run: ./build-host/levimace_selftest
 
+      # Field offsets are cross-checked against the vendored, independent
+      # BedrockTools offset table.  A drift here is the one class of bug that
+      # corrupts the game instead of failing visibly.
+      - name: Check offsets against the reference SDK
+        run: |
+          mkdir -p /tmp/sdk
+          cp tools/reference/bedrocktools-world.hpp /tmp/sdk/
+          cp tools/reference/bedrocktools-inventory.hpp /tmp/sdk/
+          cp tools/reference/bedrocktools-entity.hpp /tmp/sdk/
+          python3 tools/check-offsets.py /tmp/sdk
+
   # The mod itself is built and packaged for arm64-v8a.
   android:
     runs-on: ubuntu-latest
@@ -41,6 +52,14 @@ jobs:
 
       - name: Build and package
         run: ./scripts/build.sh
+
+      # scripts/build.sh already fails on: wrong exports, a self-imported
+      # symbol, a symbol the preloader release does not declare, a missing
+      # 16 KiB page alignment, or an unstripped library.
+      - name: Summarise the artifact
+        run: |
+          echo "artifact: $(ls build-arm64-v8a/*.levipack)"
+          readelf -d build-arm64-v8a/libLeviMace.so | grep NEEDED
 
       - name: Upload the .levipack
         uses: actions/upload-artifact@v4

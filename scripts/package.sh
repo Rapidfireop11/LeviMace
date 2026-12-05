@@ -62,10 +62,10 @@ manifest = {
     "icon": "icon.png",
     "overwrite_files": ["icon.png"],
     "overwrite_folders": [],
-    # 1.26.60 / 1.26.62 / 1.26.66 are the builds the anchors were verified on.
-    # The mod still refuses to run on anything it cannot fingerprint, so a wrong
-    # entry here cannot cause undefined behaviour - it just stays inactive.
-    "minecraft_versions": ["1.26.60.*", "1.26.62.*", "1.26.66.*"],
+    # 1.26.60 is the only build with a measured profile.  Unknown builds are
+    # still fingerprinted and learned at runtime, but the launcher greys the mod
+    # out for versions we have not measured - that is the honest default.
+    "minecraft_versions": ["1.26.60.*"],
 }
 json.dump(manifest, sys.stdout, indent=2)
 sys.stdout.write("\n")
