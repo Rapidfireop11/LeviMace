@@ -35,17 +35,9 @@
 
 namespace levimace {
 
-struct HighlightStyle {
-  // ARGB.  The two "roles" mirror the Java mod: the current target is drawn in
-  // a loud colour, everyone else in a muted one.
-  std::uint32_t targetColor{0xFF3FB950};
-  std::uint32_t otherColor{0xFF5C6B7C};
-  bool showNametags{true};
-  bool showOffscreenArrow{true};
-  float range{48.0f};
-};
-
-// One box to draw.  Filled by the bot every tick from verified AABBs.
+// One box to draw.  Filled by the bot every tick from verified AABBs; the colour
+// travels with the box because the target and the other players differ, so
+// there is no separate style object to keep in sync.
 struct HighlightBox {
   Vec3 min{};
   Vec3 max{};
@@ -70,8 +62,6 @@ public:
   // ── state ───────────────────────────────────────────────────────────────
   void publish(std::vector<HighlightBox> boxes);
   void clear();
-  void setStyle(const HighlightStyle &style);
-  [[nodiscard]] const HighlightStyle &style() const { return mStyle; }
   [[nodiscard]] bool enabled() const { return mEnabled; }
   void setEnabled(bool enabled);
 
@@ -89,7 +79,6 @@ private:
   // Emits one line vertex, camera-relative.
   using VertexFn = void (*)(void *tessellator, float x, float y, float z);
 
-  HighlightStyle mStyle;
   std::vector<HighlightBox> mBoxes;
   bool mEnabled{true};
   bool mAvailable{false};

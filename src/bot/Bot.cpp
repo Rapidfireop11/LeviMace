@@ -666,12 +666,6 @@ void Bot::publishHighlights(const PlayerInfo &self,
     return;
   }
 
-  HighlightStyle style;
-  style.targetColor = config.highlightTargetColor;
-  style.otherColor = config.highlightOtherColor;
-  style.range = config.highlightRange;
-  highlight.setStyle(style);
-
   std::vector<HighlightBox> boxes;
   boxes.reserve(nearby.size());
   const float grow = config.highlightThickness > 0.0f ? config.highlightThickness : 0.0f;

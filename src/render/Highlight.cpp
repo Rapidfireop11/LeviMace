@@ -46,8 +46,6 @@ Highlight &Highlight::instance() {
 
 void Highlight::setEnabled(bool enabled) { mEnabled = enabled; }
 
-void Highlight::setStyle(const HighlightStyle &style) { mStyle = style; }
-
 void Highlight::clear() {
   std::lock_guard<std::mutex> lock(gHighlightMutex);
   mBoxes.clear();

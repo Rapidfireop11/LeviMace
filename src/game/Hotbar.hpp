@@ -64,7 +64,6 @@ public:
 
   // The ClientInstance, captured by the per-frame update hook.
   void setClientInstance(void *client) { mClient = client; }
-  [[nodiscard]] void *clientInstance() const { return mClient; }
 
   // Engine-owned packet allocation; null on failure.
   [[nodiscard]] std::shared_ptr<void> createPacket(int packetId) const;
@@ -74,12 +73,6 @@ public:
   // is never an optimistic true.
   bool select(int slot);
 
-  // The slot this object last asked the server to select, or -1.
-  [[nodiscard]] int lastRequested() const { return mLastRequested; }
-
-  // Set when the local player's carried item changes underneath us (the player
-  // pressed a hotbar key), so lastRequested() never goes stale.
-  void noteCarriedItemChanged(int slot) { mLastRequested = slot; }
 
 private:
   Hotbar() = default;
