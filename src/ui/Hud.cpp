@@ -1,5 +1,9 @@
 #include "ui/Hud.hpp"
 
+#include "render/Highlight.hpp"
+
+#include "game/Hotbar.hpp"
+
 #include "bot/Bot.hpp"
 #include "common/Log.hpp"
 #include "common/Util.hpp"
@@ -162,11 +166,22 @@ void Hud::buildCommands(std::vector<pl::modmenu::DrawCommand> &commands) {
   std::snprintf(line, sizeof(line), "fall %.1fb  %s", fall, combo.c_str());
   pushText(commands, panel.x + kPadding, panel.y + kPadding + 38.0f, line, kTextDim, 12.0f);
 
-  // Capability warning: if the input layer is degraded, say so instead of
-  // looking like the bot is simply ignoring the player.
+  // Capability warnings: if a layer is degraded, say so instead of looking like
+  // the bot is simply ignoring the player.
+  float warnY = panel.y + kPadding + 54.0f;
   if (!InputBridge::instance().capabilities().movement) {
-    pushText(commands, panel.x + kPadding, panel.y + kPadding + 54.0f,
-             "movement unavailable", kAccentBusy, 11.0f);
+    pushText(commands, panel.x + kPadding, warnY, "movement unavailable",
+             kAccentBusy, 11.0f);
+    warnY += 14.0f;
+  }
+  if (!Hotbar::instance().available()) {
+    pushText(commands, panel.x + kPadding, warnY, "slot switching unavailable",
+             kAccentBusy, 11.0f);
+    warnY += 14.0f;
+  }
+  if (bot.config().highlightPlayers && !Highlight::instance().available()) {
+    pushText(commands, panel.x + kPadding, warnY, "highlight unavailable",
+             kAccentBusy, 11.0f);
   }
 
   // Toast.

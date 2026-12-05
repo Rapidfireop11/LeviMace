@@ -101,11 +101,17 @@ inline constexpr std::size_t kPlayerInventoryContainer = 0xB8;
 inline constexpr std::size_t kFillingContainerItems = 0x140;
 
 // ── ItemStack ──────────────────────────────────────────────────────────────
-inline constexpr std::size_t kItemStackItem = 0x8;   // Item*
-inline constexpr std::size_t kItemStackCount = 0x22; // u8, 0 == empty
+// ItemStack+0x8 is a pointer to the refcounted item counter; the Item* is the
+// counter's first field.  See Game.cpp:itemOfStack().
+inline constexpr std::size_t kItemStackItemCounter = 0x8;
+inline constexpr std::size_t kItemCounterItem = 0x0;  // Item* (inside the counter)
+inline constexpr std::size_t kItemStackCount = 0x22;  // u8, 0 == empty
+inline constexpr std::size_t kItemStackValid = 0x23;  // u8, 1 == usable stack
 inline constexpr std::size_t kItemStackSize = 0x98;
 
-// Item description id: virtual slot 5 of Item returns const char* ("minecraft:elytra").
+// Item description id: virtual slot 5 of Item, signature
+//   void(Item*, std::string *out)   (sret)
+// returning e.g. "minecraft:elytra".  A std::string return uses an out-parameter.
 inline constexpr std::size_t kItemDescriptionIdVtableIndex = 5;
 
 // ── GameMode ───────────────────────────────────────────────────────────────
@@ -117,6 +123,36 @@ inline constexpr std::size_t kGameModePlayer = 0x8;
 // ── Geometry ───────────────────────────────────────────────────────────────
 inline constexpr float kEyeHeight = 1.62f;
 inline constexpr float kPlayerHeight = 1.80f;
+
+// ── Hotbar ─────────────────────────────────────────────────────────────────
+inline constexpr int kHotbarSlots = 9;
+// Player::getCarriedItem() vtable slot - the authoritative "what is in hand".
+inline constexpr std::size_t kPlayerGetCarriedItemVtableIndex = 78;
+// PlayerHotbarPacket: id 0x30, payload starts at sizeof(Packet) == 0x30.
+inline constexpr int kPlayerHotbarPacketId = 0x30;
+inline constexpr std::size_t kPacketPayloadOffset = 0x30;
+inline constexpr std::uint8_t kInventoryWindowId = 0;
+
+// ── Rendering ──────────────────────────────────────────────────────────────
+// LevelRenderer (ClientInstance+0x1B8) owns LevelRendererPlayer at +0x430.
+// The camera position is a Vec3 in *world* space; the tessellator draws
+// relative to it, which is why every vertex we emit is (world - camPos).
+inline constexpr std::size_t kClientInstanceLevelRenderer = 0x1B8;
+inline constexpr std::size_t kLevelRendererPlayer = 0x430;
+inline constexpr std::size_t kCameraPosition = 0x614;
+// ScreenContext+0xB0 is the Tessellator shared with the world render pass.
+inline constexpr std::size_t kScreenContextTessellator = 0xB0;
+// ScreenContext+0x30 is the current shader colour holder (+0x10 dirty flag).
+inline constexpr std::size_t kScreenContextColorHolder = 0x30;
+inline constexpr std::size_t kShaderColorDirty = 0x10;
+// MaterialGroup::getRenderMaterialGroup() result + 32 is the group we pull the
+// "selection_box" (line) material out of.
+inline constexpr std::size_t kRenderMaterialGroupOffset = 32;
+inline constexpr std::size_t kMaterialGroupGetMaterialVtableIndex = 2;
+// Scratch buffer the engine expects for an immediate mesh render.
+inline constexpr std::size_t kOverlayMeshDataSize = 0x58;
+// Tessellator primitive modes used by the engine's own line passes.
+inline constexpr int kPrimitiveLines = 4;
 
 // ── Sanity bounds ──────────────────────────────────────────────────────────
 // Any AABB outside these is treated as garbage and rejected.

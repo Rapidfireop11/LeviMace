@@ -1,5 +1,9 @@
 #include "bot/Bot.hpp"
 
+#include "game/Hotbar.hpp"
+#include "game/Offsets.hpp"
+#include "render/Highlight.hpp"
+
 #include "common/Log.hpp"
 #include "common/Scheduler.hpp"
 #include "common/Util.hpp"
@@ -51,6 +55,10 @@ void Bot::load(const Config &config, const std::string &configPath) {
   mAim.configure(config);
   mAim.setSimulator(&mSimulator);
   mAim.setEngine(&Game::instance());
+
+  // The highlight is a renderer concern, but it is configured here, so this is
+  // the one place that keeps the two in sync on load and on reload.
+  Highlight::instance().setEnabled(config.highlightPlayers);
 
   if (config.rngSeed != 0)
     Rng::instance().seed(config.rngSeed);
@@ -107,8 +115,16 @@ void Bot::setEnabled(bool enabled) {
 void Bot::onLocalTick() {
   Scheduler::instance().tick(nowMs());
 
-  if (!mEnabled.load(std::memory_order_relaxed)) {
+  const auto config = this->config();
+  const bool botEnabled = mEnabled.load(std::memory_order_relaxed);
+
+  if (!botEnabled) {
     mState.store(BotState::Disabled, std::memory_order_relaxed);
+    // The highlight is a visual, not an action: it keeps tracking players while
+    // the bot is off, so ESP on its own is a usable feature.  This costs one
+    // nearby-player scan per tick, and only when it is actually enabled.
+    if (config.highlightPlayers)
+      updateHighlightsOnly(config);
     return;
   }
 
@@ -121,9 +137,12 @@ void Bot::onLocalTick() {
     return;
   }
 
-  const auto config = this->config();
-  const auto target = mTracker.select(self, Game::instance().access().nearbyPlayers(
-                                                   config.targetRange));
+  // One nearby-player scan per tick, shared by targeting and the highlight, so
+  // the ESP never costs a second registry walk.
+  const auto nearby = Game::instance().access().nearbyPlayers(
+      std::max(config.targetRange, config.highlightRange));
+  const auto target = mTracker.select(self, nearby);
+  publishHighlights(self, nearby, target, config);
 
   if (!target) {
     mTargetName.clear();
@@ -632,34 +651,160 @@ void Bot::tickGroundCombo(const PlayerInfo &self, const PlayerInfo &target) {
   Log::i("[ground] target={} fall={:.1f} miss={}", target.name, fall, deliberateMiss ? 1 : 0);
 }
 
+// ── player highlight (ESP) ─────────────────────────────────────────────────
+
+// Builds the box list for the highlight renderer.  The boxes come from the
+// engine's AABB component via PlayerInfo::feet/top, so they are the real hitbox
+// and not an approximation.
+void Bot::publishHighlights(const PlayerInfo &self,
+                            const std::vector<PlayerInfo> &nearby,
+                            const std::optional<PlayerInfo> &target,
+                            const Config &config) {
+  auto &highlight = Highlight::instance();
+  if (!config.highlightPlayers || !highlight.enabled()) {
+    highlight.clear();
+    return;
+  }
+
+  HighlightStyle style;
+  style.targetColor = config.highlightTargetColor;
+  style.otherColor = config.highlightOtherColor;
+  style.range = config.highlightRange;
+  highlight.setStyle(style);
+
+  std::vector<HighlightBox> boxes;
+  boxes.reserve(nearby.size());
+  const float grow = config.highlightThickness > 0.0f ? config.highlightThickness : 0.0f;
+  for (const auto &player : nearby) {
+    if (!player.valid || player.feet.horizontalDistanceTo(self.feet) > config.highlightRange)
+      continue;
+    const bool isTarget = target && player.handle == target->handle;
+    if (config.highlightTargetOnly && !isTarget)
+      continue;
+
+    // The engine's own AABB, grown by the configured line width so the outline
+    // sits just outside the hitbox instead of z-fighting with the player model.
+    const Vec3 min = player.boxMin;
+    const Vec3 max = player.boxMax;
+    if (!min.finite() || !max.finite() || max.y <= min.y)
+      continue;
+
+    HighlightBox box;
+    box.min = {min.x - grow, min.y - grow, min.z - grow};
+    box.max = {max.x + grow, max.y + grow, max.z + grow};
+    box.color = isTarget ? config.highlightTargetColor : config.highlightOtherColor;
+    box.target = isTarget;
+    boxes.push_back(box);
+  }
+  highlight.publish(std::move(boxes));
+}
+
+// Highlight-only tick used while the bot is disabled (see onLocalTick).
+void Bot::updateHighlightsOnly(const Config &config) {
+  if (!Game::instance().ready() || !Highlight::instance().available()) {
+    Highlight::instance().clear();
+    return;
+  }
+  PlayerInfo self;
+  if (!Game::instance().access().localPlayer(self) || !self.valid) {
+    Highlight::instance().clear();
+    return;
+  }
+  publishHighlights(self,
+                    Game::instance().access().nearbyPlayers(config.highlightRange),
+                    std::nullopt, config);
+}
+
 // ── helpers ────────────────────────────────────────────────────────────────
+
+// Requests hotbar `slot` (rate limited) and reports whether `itemId` is in hand.
+//
+// The distinction this helper exists for: sending the packet is not success.
+// The server applies the selection and echoes it, so "is it in hand yet" is the
+// only honest answer.  Passing a null itemId where the slot does not matter
+// (e.g. the elytra, whose effect fires from a packet of its own) just requests.
+bool Bot::holdItem(std::string_view itemId, int slot, std::uint64_t &lastRequestMs,
+                   std::uint64_t &requestedAtMs) {
+  auto &access = Game::instance().access();
+  if (slot < 0 || slot >= offsets::kHotbarSlots)
+    return false;
+
+  // Already holding it: nothing to do, nothing to send.
+  if (!itemId.empty()) {
+    const auto held = access.heldItem();
+    if (!held.name.empty() && held.name.find(itemId) != std::string::npos)
+      return true;
+  }
+
+  // Off by the player's choice: they own the selection.
+  if (!config().autoSelectSlot)
+    return false;
+
+  const auto now = nowMs();
+  if (now - lastRequestMs >= kSlotRequestIntervalMs) {
+    lastRequestMs = now;
+    if (access.selectSlot(slot)) {
+      mSelectedSlot = slot;
+      requestedAtMs = now;
+    }
+  }
+
+  // Success this tick still requires the item to be in hand, which can only
+  // happen after the server echoes the selection.
+  if (!itemId.empty()) {
+    const auto held = access.heldItem();
+    if (!held.name.empty() && held.name.find(itemId) != std::string::npos)
+      return true;
+  }
+  return false;
+}
 
 bool Bot::ensureMace() {
   auto &access = Game::instance().access();
   const auto mace = access.findItem("mace");
-  if (mace.slot < 0 || mace.slot > 8)
+  if (mace.slot < 0)
     return false;
 
-  // The mod cannot change the selected hotbar slot on this build (there is no
-  // verified field for it), so the mace has to be the slot the player selected.
-  // We verify what we *can*: that a mace exists in the hotbar.  If the player
-  // selected something else, the swing does nothing - which is a lot better
-  // than silently swapping items through an unverified write.
-  if (!mSelectWarned) {
+  // An off-hand mace is already usable without touching the hotbar.
+  if (mace.slot >= offsets::kHotbarSlots)
+    return true;
+
+  const bool inHand = holdItem("mace", mace.slot, mLastSlotRequestMs, mSlotRequestedAtMs);
+  if (!inHand && config().autoSelectSlot && mSlotRequestedAtMs != 0 &&
+      nowMs() - mSlotRequestedAtMs > kSlotConfirmTimeoutMs && !mSelectWarned) {
     mSelectWarned = true;
-    toast("LeviMace: select your mace slot");
-    Log::w("[bot] the mace is in hotbar slot {}; select it - this build cannot "
-           "switch slots for you", mace.slot);
+    Log::w("[bot] the hotbar switch was sent but the mace never arrived in hand "
+           "(slot {})", mace.slot);
   }
-  return true;
+  return inHand;
 }
 
 bool Bot::ensureElytra() {
-  return Game::instance().access().findItem("elytra").slot >= 0;
+  auto &access = Game::instance().access();
+  const auto elytra = access.findItem("elytra");
+  if (elytra.slot < 0)
+    return false;
+
+  // An elytra in the off-hand or the armour slot is already equipped and needs
+  // no hotbar slot; only an elytra that lives in the hotbar has to be selected.
+  if (elytra.slot >= offsets::kHotbarSlots)
+    return true;
+
+  // Same request/confirm path as the mace.  The elytra's *effect* comes from
+  // using the item, so being selected is the goal here rather than being held,
+  // but the confirmation still comes from the carried item.
+  return holdItem("elytra", elytra.slot, mLastElytraRequestMs, mElytraRequestedAtMs);
 }
 
 bool Bot::fireworkReady() const {
-  return Game::instance().access().findItem("firework_rocket").slot >= 0;
+  const auto rocket = Game::instance().access().findItem("firework_rocket");
+  if (rocket.slot < 0)
+    return false;
+  if (rocket.slot >= offsets::kHotbarSlots)
+    return true; // off-hand rockets work without switching anything
+  // A hotbar rocket can be selected, so it counts as ready; the boost step
+  // selects it right before using it.
+  return config().autoSelectSlot || rocket.slot == mSelectedSlot;
 }
 
 float Bot::heightAboveTarget(const PlayerInfo &self, const PlayerInfo &target) const {
@@ -669,12 +814,14 @@ float Bot::heightAboveTarget(const PlayerInfo &self, const PlayerInfo &target) c
 void Bot::swing(const PlayerInfo &target, bool deliberateMiss) {
   auto &access = Game::instance().access();
 
-  // Never swing without a mace in the hotbar: the whole damage model assumes
-  // one, and swinging a pickaxe at somebody just looks broken.
-  const auto mace = access.findItem("mace");
-  if (mace.slot < 0 || mace.slot > 8) {
+  // Never swing without a mace *in hand*: the whole damage model assumes one,
+  // and swinging a pickaxe at somebody just looks broken.  This checks the
+  // carried item rather than the hotbar contents, because a mace sitting in a
+  // slot the player is not holding would swing empty air.
+  const auto held = access.heldItem();
+  if (held.name.empty() || held.name.find("mace") == std::string::npos) {
     if (mConfig.debugLog)
-      Log::d("[swing] refused, no mace in the hotbar");
+      Log::d("[swing] refused, no mace in hand (holding '{}')", held.name);
     return;
   }
 
@@ -702,11 +849,15 @@ void Bot::applyMoveFor(const PlayerInfo &self, const PlayerInfo &target, float f
 // ── input requests ─────────────────────────────────────────────────────────
 
 bool Bot::requestSlot(int slot) {
-  if (slot < 0 || slot > 8)
+  if (slot < 0 || slot >= offsets::kHotbarSlots)
     return false;
-  // The engine only exposes a write-safe hotbar selection on some builds, so
-  // the request reports whether it was actually applied (see InputBridge).
-  return InputBridge::instance().selectHotbarSlot(slot);
+  // The hotbar is server-authoritative state: the selection is made by sending
+  // the engine's own PlayerHotbarPacket (see Hotbar.hpp).  This returns true
+  // only when the packet was actually handed to the engine's sender.
+  const bool ok = Hotbar::instance().select(slot);
+  if (ok)
+    mSelectedSlot = slot;
+  return ok;
 }
 
 bool Bot::requestUse() {

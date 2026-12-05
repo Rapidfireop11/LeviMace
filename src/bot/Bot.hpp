@@ -34,6 +34,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "combat/AimController.hpp"
 #include "combat/LegitSimulator.hpp"
@@ -126,6 +127,23 @@ private:
   std::atomic<int> mCombo{0};
   std::atomic<std::int64_t> mStateSince{0};
   std::atomic<std::int64_t> mNextSwingMs{0};
+
+  // Hotbar slot this bot last selected (see ensureMace/ensureElytra).
+  int mSelectedSlot = -1;
+  // Round-trip bookkeeping for slot switching: the request is rate limited and
+  // success is confirmed from the carried item, not from the send.
+  static constexpr std::uint32_t kSlotRequestIntervalMs = 250;
+  static constexpr std::uint32_t kSlotConfirmTimeoutMs = 2000;
+  std::uint64_t mLastSlotRequestMs = 0;
+  std::uint64_t mSlotRequestedAtMs = 0;
+  std::uint64_t mLastElytraRequestMs = 0;
+  std::uint64_t mElytraRequestedAtMs = 0;
+  bool holdItem(std::string_view itemId, int slot, std::uint64_t &lastRequestMs,
+                std::uint64_t &requestedAtMs);
+  void updateHighlightsOnly(const Config &config);
+  void publishHighlights(const PlayerInfo &self,
+                         const std::vector<PlayerInfo> &nearby,
+                         const std::optional<PlayerInfo> &target, const Config &config);
 
   mutable std::mutex mConfigMutex;
   Config mConfig;

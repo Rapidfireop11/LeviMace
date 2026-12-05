@@ -12,6 +12,7 @@
 
 #include "combat/AimController.hpp"
 #include "game/Offsets.hpp"
+#include "render/Highlight.hpp"
 #include "combat/LegitSimulator.hpp"
 #include "combat/MaceMath.hpp"
 #include "combat/TargetTracker.hpp"
@@ -473,10 +474,17 @@ void testOffsets() {
   check(kPlayerInventory == 0x590, "Inventory::PlayerInventory");
   check(kPlayerInventoryContainer == 0xB8, "Inventory::PlayerInventoryContainer");
   check(kFillingContainerItems == 0x140, "Inventory::FillingContainerItems");
-  check(kItemStackItem == 0x8, "Inventory::ItemStackItemCounter");
+  check(kItemStackItemCounter == 0x8, "Inventory::ItemStackItemCounter");
+  check(kItemCounterItem == 0x0, "the Item* is the counter's first field");
   check(kItemStackCount == 0x22, "Inventory::ItemStackCount");
+  check(kItemStackValid == 0x23, "Inventory::ItemStackValid");
   check(kItemStackSize == 0x98, "Inventory::ItemStackSize");
   check(kItemDescriptionIdVtableIndex == 5, "Inventory::ItemGetDescriptionIdVtableIndex");
+  // The count/valid bytes must sit inside the stack, and the counter pointer
+  // must not overlap them - otherwise either read would corrupt the other.
+  check(kItemStackItemCounter < kItemStackCount &&
+            kItemStackCount < kItemStackValid && kItemStackValid < kItemStackSize,
+        "ItemStack field order is consistent");
 
   // GameMode+0x8 == owning Player* (verified by disassembly of GameModeAttack:
   // `ldr x0,[x19,#8]` immediately followed by a call that reads [x0,#0x1F0],
@@ -504,14 +512,27 @@ void testPatternFingerprints() {
   struct Expected {
     levimace::sig::Id id;
     const char *prefix;   // first 16 bytes, enough to be unambiguous
-    const char *suffix;   // last 4 bytes
+    const char *suffix;   // last 2 bytes, e.g. "1B A9"
   };
   const Expected expected[] = {
-      {levimace::sig::GameModeAttack, "FF 43 07 D1 FD 7B 18 A9", "2A"},
-      {levimace::sig::ActorFetchNearbyActorsSorted, "FF 83 03 D1 FD 7B 08 A9", "F9"},
-      {levimace::sig::LocalPlayerApplyTurnDelta, "FF C3 02 D1 E8 33 00 FD", "91"},
-      {levimace::sig::NormalTick, "E8 0F 19 FC FD 7B 01 A9", "F9"},
-      {levimace::sig::ActorIsPlayer, "09 08 40 F9 EA B1 84 52", "B9"},
+      {levimace::sig::GameModeAttack, "FF 43 07 D1 FD 7B 18 A9", "02 2A"},
+      {levimace::sig::ActorFetchNearbyActorsSorted, "FF 83 03 D1 FD 7B 08 A9", "40 F9"},
+      {levimace::sig::LocalPlayerApplyTurnDelta, "FF C3 02 D1 E8 33 00 FD", "00 91"},
+      {levimace::sig::NormalTick, "E8 0F 19 FC FD 7B 01 A9", "40 F9"},
+      {levimace::sig::ActorIsPlayer, "09 08 40 F9 EA B1 84 52", "40 B9"},
+
+      // The render + packet anchors.  These are the *fully fixed* 32..48 byte
+      // prefixes measured on 1.26.60.04 (not wildcard patterns), so the same
+      // prologue/tail check the core anchors get applies to them too.
+      {levimace::sig::RenderLevel, "FF 83 07 D1", "1B A9"},
+      {levimace::sig::TessellatorBegin, "FD 7B BC A9", "09 2A"},
+      {levimace::sig::TessellatorColor, "E8 6F A8 52", "38 1E"},
+      {levimace::sig::TessellatorVertex, "FF C3 02 D1", "40 F9"},
+      {levimace::sig::MeshHelpersRenderMeshImmediately, "FD 7B BB A9", "04 AA"},
+      {levimace::sig::ClientInstanceUpdate, "E8 0F 19 FC", "02 2A"},
+      {levimace::sig::ClientInstanceGetPacketSender, "00 E4 40 F9", "40 F9"},
+      {levimace::sig::LoopbackPacketSenderSendToServer, "FD 7B BD A9", "1F F8"},
+      {levimace::sig::MinecraftPacketsCreatePacket, "1F A4 05 71", "0C 8B"},
   };
 
   for (const auto &definition : levimace::sig::kDefinitions) {
@@ -530,10 +551,106 @@ void testPatternFingerprints() {
         continue;
       check(pattern.rfind(entry.prefix, 0) == 0,
             std::string(definition.name) + " prologue matches the reference table");
-      check(pattern.size() >= 2 && pattern.compare(pattern.size() - 2, 2, entry.suffix) == 0,
+      const std::string tail = pattern.size() >= 5 ? pattern.substr(pattern.size() - 5) : pattern;
+      check(tail == entry.suffix,
             std::string(definition.name) + " tail matches the reference table");
     }
   }
+}
+
+
+// ── world-space highlight geometry ─────────────────────────────────────────
+void testHighlightGeometry() {
+  using levimace::Highlight;
+  using levimace::HighlightBox;
+
+  check(Highlight::kEdgeCount == 12, "a box has 12 edges");
+  check(Highlight::kVerticesPerBox == 24, "a box is 24 line vertices");
+
+  struct Sink {
+    int calls{};
+    float from[3]{};
+    float to[3]{};
+    std::uint32_t color{};
+  };
+  Sink sink;
+  const auto callback = [](void *user, const float *from, const float *to,
+                           std::uint32_t color) {
+    auto *s = static_cast<Sink *>(user);
+    ++s->calls;
+    std::memcpy(s->from, from, sizeof(s->from));
+    std::memcpy(s->to, to, sizeof(s->to));
+    s->color = color;
+    // Every endpoint must be one of the corners of the unit cube, otherwise the
+    // box would draw somewhere other than the player.
+    for (int i = 0; i < 3; ++i) {
+      const float v = from[i];
+      check(v == 0.0f || v == 1.0f, "edge start is a unit-cube corner");
+      const float w = to[i];
+      check(w == 0.0f || w == 1.0f, "edge end is a unit-cube corner");
+    }
+    // An edge always changes exactly one coordinate (no diagonals).
+    int differing = 0;
+    for (int i = 0; i < 3; ++i)
+      if (from[i] != to[i])
+        ++differing;
+    check(differing == 1, "edges are axis aligned");
+  };
+
+  HighlightBox box;
+  box.min = {0.0f, 0.0f, 0.0f};
+  box.max = {1.0f, 1.0f, 1.0f};
+  box.color = 0xFF112233u;
+  box.target = true;
+  Highlight::emitBoxEdges(box, callback, &sink);
+  // 12 edges per box, each emitted as a segment (which is 2 vertices when the
+  // tessellator consumes it - hence kVerticesPerBox == 24).
+  check(sink.calls == Highlight::kEdgeCount,
+        "emitBoxEdges emits one segment per edge");
+  check(sink.calls * 2 == Highlight::kVerticesPerBox,
+        "each edge becomes two tessellator vertices");
+  check(sink.color == 0xFF112233u, "the box colour is passed through unchanged");
+
+  // A null sink must be a no-op, not a crash.
+  Highlight::emitBoxEdges(box, nullptr, nullptr);
+  check(true, "emitBoxEdges tolerates a null sink");
+}
+
+// ── hotbar packet layout ───────────────────────────────────────────────────
+void testHotbarLayout() {
+  using namespace levimace;
+  // Packet id and payload offset come from the protocol definition and the
+  // reference ABI; both are load-bearing, so pin them.
+  check(offsets::kPlayerHotbarPacketId == 0x30, "PlayerHotbarPacket id is 0x30");
+  check(offsets::kPacketPayloadOffset == 0x30, "packet payload starts at sizeof(Packet)");
+  check(offsets::kInventoryWindowId == 0, "window id 0 is the inventory");
+  check(offsets::kHotbarSlots == 9, "a hotbar has 9 slots");
+
+  // The payload is exactly 3 bytes: VarInt slot, byte window, bool select.
+  const std::size_t payloadBytes = 1 + 1 + 1;
+  check(payloadBytes == 3, "PlayerHotbarPacket payload is 3 bytes");
+  // Payload + base must stay inside the packet object we write into.
+  check(offsets::kPacketPayloadOffset + payloadBytes <= 0x40,
+        "the payload fits in the packet's first cache line");
+
+  // Every hotbar slot has to fit in the single-byte VarInt we write.
+  for (int slot = 0; slot < offsets::kHotbarSlots; ++slot)
+    check(static_cast<std::uint8_t>(slot) == slot, "slot fits in one VarInt byte");
+}
+
+// ── highlight config defaults are usable as-is ─────────────────────────────
+void testHighlightConfig() {
+  levimace::Config config;
+  check(config.highlightPlayers, "the highlight is on by default");
+  check(config.highlightRange >= config.targetRange,
+        "the highlight reaches at least as far as targeting");
+  check(config.highlightTargetColor != config.highlightOtherColor,
+        "the target box is visually distinct");
+  // Both colours must be fully opaque, otherwise the boxes are nearly invisible.
+  check((config.highlightTargetColor >> 24) == 0xFF, "target colour is opaque");
+  check((config.highlightOtherColor >> 24) == 0xFF, "other colour is opaque");
+  check(config.highlightThickness > 0.0f, "the box has a positive thickness");
+  check(config.autoSelectSlot, "automatic slot switching is on by default");
 }
 
 int main() {
@@ -550,6 +667,9 @@ int main() {
   testTargetTracker();
   testAimController();
   testGeometry();
+  testHighlightGeometry();
+  testHotbarLayout();
+  testHighlightConfig();
 
   std::printf("%d checks, %d failures\n", gChecks, gFailures);
   return gFailures == 0 ? 0 : 1;

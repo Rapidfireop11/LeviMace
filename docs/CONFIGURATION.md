@@ -62,13 +62,33 @@ and the predicted damage. The overlay can be hidden from the *LeviMace* page.
 All values are clamped on load *and* on write, so a hand-edited `config.json`
 cannot put the mod into a state the code does not expect.
 
-## Requirement: select your mace slot
+## Slot switching
 
-This build has no verified way to change the selected hotbar slot, so **put the
-mace in the slot you have selected before enabling the bot**. The mod checks that
-a mace is in the hotbar and refuses to swing without one; it cannot switch to it
-for you. (Writing an unverified field inside the inventory container is how mods
-corrupt item stacks.)
+`autoSelectSlot` (default `true`) makes the bot select the mace slot itself by
+sending the engine's `PlayerHotbarPacket` — the same packet the game sends when
+you tap the hotbar. The slot is server-authoritative, so this works on servers
+with no per-server setup. The mod reads the current slot first and does not
+re-send an already-selected slot.
+
+Turn it off if you want to own the selection: the bot then checks that the mace
+is really in your hand (via the carried-item vtable call) and refuses to swing
+otherwise.
+
+## Player highlight
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `highlightPlayers` | `true` | draw a world-space box around nearby players |
+| `highlightRange` | `48` | how far away a player is still highlighted, in blocks |
+| `highlightTargetOnly` | `false` | draw one box (the current target) instead of all |
+| `highlightTargetColor` | `4282352984` | ARGB colour for the current target |
+| `highlightOtherColor` | `4284242300` | ARGB colour for everyone else |
+| `highlightThickness` | `0.02` | half-width added to the box, in world units |
+| `autoSelectSlot` | `true` | select the mace/elytra slot automatically |
+
+The boxes are drawn inside the engine's world render pass through its own
+Tessellator, using the box dimensions from each actor's real hitbox, so they
+occlude behind terrain and line up with the actual AABB.
 
 ## Notes
 

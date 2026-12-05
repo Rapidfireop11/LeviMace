@@ -17,6 +17,12 @@ recovers (water bucket / slow falling) and does it again. Aim, timing and
 mistakes are humanised. It is client-side: it sends normal player input, so it
 works on servers exactly like playing normally does.
 
+It also **highlights nearby players in world space** (boxes drawn inside the
+engine's own render pass, so they occlude behind terrain) and **selects the mace
+slot by itself** using the same hotbar packet the game sends when you tap the
+hotbar. Both are documented in
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
 ---
 
 ## Install (phone)
@@ -118,10 +124,52 @@ classes to this codebase.
 
 ---
 
-## Honest limitations
+## Player highlight (ESP) and automatic slot switching
 
-These are the parts a native Android port cannot do as cleanly as the Fabric
-original, and the mod says so at runtime instead of pretending:
+Both are implemented in world/engine terms rather than faked in screen space.
+
+### Player highlight
+
+`src/render/Highlight.cpp` hooks `LevelRenderer::renderLevel` — the engine's own
+per-frame world render pass — and draws through the **same Tessellator** the
+level uses. Geometry is emitted camera-relative (world position minus
+`LevelRendererPlayer::mCamPos`), batched as lines, and submitted with the
+engine's `selection_box` material, which is the material vanilla uses for block
+outlines. The boxes therefore depth-test against terrain exactly like a vanilla
+outline, and the shader colour is saved and restored around the draw so nothing
+leaks into the rest of the frame.
+
+The box itself is the actor's authoritative AABB (the engine's
+`AABBShapeComponent`, the same source used for targeting), not a guessed capsule,
+so it matches the real hitbox. The current target is drawn in a distinct colour.
+
+Settings: `highlightPlayers`, `highlightRange`, `highlightTargetOnly`,
+`highlightTargetColor`, `highlightOtherColor`, `highlightThickness`.
+
+### Automatic slot switching
+
+The selected hotbar slot is **server-authoritative** state in Bedrock: the client
+states it, the server applies it and echoes it back. That is why a client-side
+field poke is the wrong approach — it desynchronises and gets rolled back mid
+smash. `src/game/Hotbar.cpp` sends the engine's own `PlayerHotbarPacket`
+(id `0x30`: VarInt slot, window id `0` = inventory, select flag), allocated by
+the game's own `MinecraftPackets::createPacket` and handed to the game's own
+`LoopbackPacketSender::sendToServer`. This is byte-for-byte what the client sends
+when the player taps the hotbar, so it works identically in single-player (the
+loopback is the server) and on any server, with no per-server setup and no
+commands.
+
+Before sending, the target slot is checked against the hotbar range, the payload
+is written and read back, and a slot that is already selected is not re-sent, so
+a per-tick caller cannot become a packet flood. Inventory lookups resolve the
+item through the real refcounted-counter indirection
+(`ItemStack+0x8 -> counter -> Item*`), so "is there a mace" is answered from the
+item's own description id rather than a name guess.
+
+Settings: `autoSelectSlot` (default on). Turning it off hands the selection back
+to you; the mod then verifies the mace is actually in hand before swinging.
+
+## Remaining constraints
 
 1. **Movement and jump injection is best-effort.** There is no public
    "press jump" API in Preloader, so the bot writes the engine's own
@@ -130,25 +178,15 @@ original, and the mod says so at runtime instead of pretending:
    version-dependent: if the chain does not verify, the HUD shows
    *"movement unavailable"* and the bot stays on the ground rather than crashing.
    Aim and attack keep working.
-2. **There is no ESP / player highlight.** The Java mod drew boxes around
-   players. Drawing world-space geometry needs a render hook that is not part of
-   the documented SDK; faking it through the HUD overlay would show boxes in
-   screen space, which is worse than nothing. Not included.
-3. **No arm-swing animation** on synthetic attacks, matching the other native
+2. **No arm-swing animation** on synthetic attacks, matching the other native
    Bedrock mods.
-4. **No hotbar switching.** There is no verified field for the selected hotbar
-   slot, so the mace must be in the slot you have selected. The mod checks for a
-   mace and refuses to swing without one; it will not fake a swap through an
-   unverified write into the inventory container.
-5. **Version-gated.** Only 1.26.60.04 ships a measured profile. Other builds are
-   fingerprinted, logged and remembered, but if the byte patterns fail to resolve
-   the mod stays inactive and says why. Guessing offsets on an unknown build
-   corrupts memory.
-6. **Anti-cheat.** Everything here is normal player input, but "perfect aim at a
-   fixed cadence" is a behavioural signature. Humanisation reduces it; nothing
-   removes it. Use it where you are allowed to.
-
----
+3. **Version-gated.** Only 1.26.60.04 ships a measured profile (17 anchors, all
+   with fixed-byte patterns and measured rvas). Other builds are fingerprinted,
+   logged and remembered, but if the byte patterns fail to resolve the mod stays
+   inactive and says why. Guessing offsets on an unknown build corrupts memory.
+4. **Anti-cheat.** Everything here is normal player input and ordinary client
+   rendering, but "perfect aim at a fixed cadence" is a behavioural signature.
+   Humanisation reduces it; nothing removes it. Use it where you are allowed to.
 
 ## Layout
 
@@ -164,12 +202,14 @@ src/
     LegitSimulator         aim smoothing, wobble, reaction time, misses
     AimController          rotation -> applyTurnDelta correction
   game/
-    Game                   anchors, the three hooks, IGameAccess
+    Game                   anchors, the hooks, IGameAccess
+    Hotbar                 PlayerHotbarPacket: server-authoritative slot selection
     Offsets.hpp            every field offset, with its evidence
     Signatures.hpp         byte patterns + per-build rva fingerprints
     SignatureScanner       unique-match pattern search
     Memory                 tagged pointers, /proc/self/maps validation
     InputBridge            movement/jump injection and its capability probe
+  render/Highlight         world-space player boxes through the engine's Tessellator
   bot/Bot.{hpp,cpp}        the state machine
   ui/Hud, ui/Menu          overlay + Mod Menu modules
   selftest/                host tests

@@ -38,7 +38,9 @@ this is a **rewrite against the Bedrock engine**, not a transliteration.
 | `aimAndFire` | `AimController` + `Bot::swing` | aim through the engine's own turn delta |
 | `Math.random()` jitter | `LegitSimulator` + seeded `Rng` | reproducible when the seed is pinned |
 | `/automace` commands | Mod Menu modules | a chat command needs a server-side command API that does not exist here |
-| ESP renderer | *(removed)*, see README limits | no world-space render hook in the documented SDK |
+| ESP renderer | `render/Highlight.cpp` | hooks the engine's own `renderLevel` and draws through its Tessellator, using the actor's real AABB |
+| `player.getInventory().selectedSlot = n` | `Hotbar::select()` | sends the engine's `PlayerHotbarPacket`; the slot is server-authoritative, so this is what the client itself does |
+| `SWAP_CHEST` / `SWAP_ELYTRA` inventory juggling | `Hotbar` + `ensureElytra()` | the swap is a hotbar selection followed by using the item, not an NBT edit |
 
 ## Deliberate differences
 
@@ -56,7 +58,9 @@ this is a **rewrite against the Bedrock engine**, not a transliteration.
 4. **Version gate.** The port refuses to run on a build it cannot fingerprint.
    The Java mod relied on mixins that either apply or fail to load; a native mod
    that guesses offsets corrupts memory instead of throwing an exception.
-5. **No ESP.** Explained above.
+5. **ESP is drawn in world space**, through the engine's world render pass, so
+   it depth-tests against terrain like a vanilla block outline. It is not a
+   screen-space overlay approximating positions.
 6. **No chat commands.** Replaced by the Mod Menu and the settings schema.
 
 ## Things that were tempting and were left out

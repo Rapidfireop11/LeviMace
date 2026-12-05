@@ -21,11 +21,12 @@
 //                            flag words at +0x00/+0x60.  Verified against the
 //                            BedrockTools SDK's static_asserted layout.
 //
-//   NOT IMPLEMENTED (reports failure, never fakes success)
-//     * hotbar selection   - the selected-slot field has no verified layout, so
-//                            the bot requires the mace to already be in hand.
-//                            Returning "true" here would make it swing a
-//                            pickaxe at the target
+//   NOT AN INPUT CONCERN
+//     * hotbar selection   - the selected slot is server-authoritative state,
+//                            so it is selected with a PlayerHotbarPacket rather
+//                            than by writing an input field.  selectHotbarSlot()
+//                            delegates to Hotbar and reports whether the packet
+//                            was actually sent.
 //
 //   Nothing here ever writes to a page unless a writability probe passed, and
 //   every failure path logs exactly once.  A degraded input layer must never
@@ -64,6 +65,8 @@ public:
   // ── actions ────────────────────────────────────────────────────────────
   void pressJump();
   void pressUse();
+  // Selects a hotbar slot through Hotbar (PlayerHotbarPacket).  Returns true
+  // only when the packet was handed to the engine's sender.
   bool selectHotbarSlot(int slot);
 
   // ── engine-facing helpers (used by Game.cpp) ────────────────────────────
@@ -80,7 +83,6 @@ private:
   mutable InputCapabilities mCapabilities;
   void *mMoveInput{};
   std::int64_t mNextProbe{0};
-  bool mHotbarWarned{false};
 };
 
 } // namespace levimace

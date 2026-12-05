@@ -30,16 +30,26 @@ PAIRS = {
     "kActorCategories": ("Actor", "mCategories"),
     "kBuiltinAabbComponent": ("BuiltInActorComponents", "mAABBShapeComponent"),
     "kDimensionBlockSource": ("Dimension", "mBlockSource"),
-    "kGameModePlayer": ("GameMode", "mPlayer"),
     "kEntityContext": ("Actor", "mEntityContext"),
     "kPlayerName": ("Player", "mName"),
     "kPlayerInventory": ("Inventory", "PlayerInventory"),
     "kPlayerInventoryContainer": ("Inventory", "PlayerInventoryContainer"),
     "kFillingContainerItems": ("Inventory", "FillingContainerItems"),
-    "kItemStackItem": ("Inventory", "ItemStackItemCounter"),
+    "kItemStackItemCounter": ("Inventory", "ItemStackItemCounter"),
     "kItemStackCount": ("Inventory", "ItemStackCount"),
+    "kItemStackValid": ("Inventory", "ItemStackValid"),
     "kItemStackSize": ("Inventory", "ItemStackSize"),
     "kItemDescriptionIdVtableIndex": ("Inventory", "ItemGetDescriptionIdVtableIndex"),
+    # ── rendering (world-space highlight) ─────────────────────────────────
+    "kLevelRendererPlayer": ("LevelRenderer", "mLevelRendererPlayer"),
+    "kClientInstanceLevelRenderer": ("ClientInstance", "mLevelRenderer"),
+    "kScreenContextTessellator": ("ScreenContext", "mTessellator"),
+    "kRenderMaterialGroupOffset": ("MaterialGroup", "mRenderMaterialGroupOffset"),
+    "kOverlayMeshDataSize": ("OverlayMesh", "RenderMeshDataSize"),
+    "kShaderColorDirty": ("ShaderColor", "mDirty"),
+    "kCameraPosition": ("LevelRendererPlayer", "mCamPos"),
+    # ── packets ───────────────────────────────────────────────────────────
+    "kPacketPayloadOffset": ("Packet", "Size"),
 }
 
 

@@ -83,7 +83,9 @@ set(LEVIMACE_MOD_SOURCES
     ${LEVIMACE_CORE_SOURCES}
     src/bot/Bot.cpp
     src/game/Game.cpp
+    src/game/Hotbar.cpp
     src/game/InputBridge.cpp
+    src/render/Highlight.cpp
     src/ui/Hud.cpp
     src/ui/Menu.cpp
     src/LeviMaceMod.cpp

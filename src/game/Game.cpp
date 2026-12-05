@@ -28,6 +28,9 @@
 
 #include "game/Game.hpp"
 
+#include "game/Hotbar.hpp"
+#include "render/Highlight.hpp"
+
 #include "game/Memory.hpp"
 #include "game/Offsets.hpp"
 #include "game/Signatures.hpp"
@@ -179,26 +182,58 @@ std::uint32_t actorCategories(const void *actor) {
   return load<std::uint32_t>(actor, offsets::kActorCategories);
 }
 
-const char *itemDescription(const void *item) {
-  if (!mem::plausibleObject(item))
+// ItemStack+0x8 is a pointer to a refcounted counter whose *first* field is the
+// Item*.  Reading the stack field as if it were the Item directly yields a
+// pointer into the counter (or, worse, a plausible-looking garbage pointer) and
+// every "is a mace in the inventory" test then fails.  References confirm the
+// extra hop; it is cheap, so it is always taken.
+const void *itemOfStack(const void *stack) {
+  const auto *counter = mem::readPtr(stack, offsets::kItemStackItemCounter);
+  if (!counter)
     return nullptr;
+  const auto *item = mem::readPtr(counter, offsets::kItemCounterItem);
+  return item;
+}
+
+// Description id, taken out of the Item's vtable.
+//
+// Upstream returns a C++ `std::string` by value, so the caller supplies a hidden
+// out-parameter as the first argument.  Reading it as a `const char *` return
+// gives the low half of a padding register, i.e. garbage that occasionally
+// happens to be a valid pointer.  We pass the out-parameter explicitly and only
+// trust the result if the string looks like an item identifier.
+bool itemDescription(const void *item, std::string &out) {
+  out.clear();
+  if (!mem::plausibleObject(item))
+    return false;
   const auto vtable = load<const void *>(item, 0);
   if (!mem::plausibleObject(vtable))
-    return nullptr;
+    return false;
   const auto *slot = static_cast<const void *const *>(vtable) +
                      offsets::kItemDescriptionIdVtableIndex;
   if (!mem::readable(slot, sizeof(void *)))
-    return nullptr;
-  using DescriptionFn = const char *(*)(const void *);
+    return false;
+  using DescriptionFn = void (*)(std::string *, const void *);
   auto fn = reinterpret_cast<DescriptionFn>(const_cast<void *>(*slot));
   if (!mem::executable(reinterpret_cast<const void *>(fn)))
-    return nullptr;
-  // The engine's item id strings live in the module's rodata; the call is a
-  // pure getter so calling it here is safe.
-  const char *id = fn(item);
-  if (!id || !mem::readable(id, 4))
-    return nullptr;
-  return id;
+    return false;
+
+  std::string value;
+  fn(&value, item);
+  // An id is short, printable and namespaced ("minecraft:mace"); anything else
+  // means the call did not do what we expected and must not influence a
+  // decision.
+  if (value.empty() || value.size() > 128)
+    return false;
+  for (char c : value) {
+    const auto u = static_cast<unsigned char>(c);
+    if (u < 0x20 || u > 0x7e)
+      return false;
+  }
+  if (value.find(':') == std::string::npos)
+    return false;
+  out = std::move(value);
+  return true;
 }
 
 bool sameSideGameMode(void *gameMode) {
@@ -291,6 +326,141 @@ void normalTickDetour(void *actor) {
     return;
 
   Bot::instance().onLocalTick();
+}
+
+// ── render / frame detours ─────────────────────────────────────────────────
+
+using RenderLevelFn = void (*)(void *_this, void *screenContext, void *a3);
+using ClientUpdateFn = void *(*)(void *clientInstance, bool flag);
+using SendToServerFn = void (*)(void *sender, void *packet);
+using GetPacketSenderFn = void *(*)(void *clientInstance);
+
+RenderLevelFn g_renderLevelOriginal = nullptr;
+ClientUpdateFn g_clientUpdateOriginal = nullptr;
+
+// Virtual slot 2 on RenderMaterialGroup: getMaterial(HashedString).
+constexpr std::size_t kMaterialGroupGetMaterialSlot = 2;
+
+void renderLevelDetour(void *_this, void *screenContext, void *a3) {
+  // Draw *after* the original, which is what the verified reference mods do:
+  // renderLevel finishes the level's own geometry, so an immediate mesh render
+  // issued afterwards lands on top of it with the pass' state still current.
+  // (Drawing before the call means the pass has not set up its mesh state yet.)
+  if (g_renderLevelOriginal)
+    g_renderLevelOriginal(_this, screenContext, a3);
+  Highlight::instance().onRenderLevel(_this, screenContext);
+}
+
+void *clientUpdateDetour(void *clientInstance, bool flag) {
+  if (mem::plausibleObject(clientInstance))
+    Hotbar::instance().setClientInstance(clientInstance);
+  if (g_clientUpdateOriginal)
+    return g_clientUpdateOriginal(clientInstance, flag);
+  return nullptr;
+}
+
+// ── HashedString ───────────────────────────────────────────────────────────
+// HashedString is { uint64 hash; std::string str; const HashedString* lastMatch }.
+// The engine's getMaterial() only reads the string, but the *layout* has to be
+// right or the string it reads is garbage: mirroring the struct (rather than
+// passing a bare std::string) is what the verified reference mods do.
+struct HashedString {
+  std::uint64_t hash{0};
+  std::string str;
+  mutable const HashedString *lastMatch{nullptr};
+
+  explicit HashedString(const char *text) : str(text ? text : "") {
+    // FNV-1a, the same hash the engine uses.  A wrong hash would only cost a
+    // map miss (the string is authoritative), but there is no reason to get it
+    // wrong.
+    constexpr std::uint64_t kOffset = 0xCBF29CE484222325ULL;
+    constexpr std::uint64_t kPrime = 0x100000001B3ULL;
+    std::uint64_t value = kOffset;
+    for (char ch : str)
+      value = static_cast<std::uint64_t>(static_cast<unsigned char>(ch)) ^ (kPrime * value);
+    hash = value;
+  }
+};
+
+// Resolves the engine's line material out of RenderMaterialGroupCommon.
+//
+// RenderMaterialGroupCommon's body starts by materialising the group; the
+// reference implementation decodes that ADRP+ADD pair (two instructions) and
+// adds 32 to get the RenderMaterialGroup*.  We do the same, but bounds-check the
+// result before use.
+std::uintptr_t resolveAdrpAdd(const std::uint32_t *insns, std::size_t count,
+                              std::uint32_t targetReg) {
+  if (!mem::readable(insns, count * sizeof(std::uint32_t)))
+    return 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::uint32_t insn = insns[i];
+    if ((insn & 0x1F) != targetReg)
+      continue;
+
+    // ADRP
+    if ((insn & 0x9F000000) == 0x90000000) {
+      const std::uintptr_t page =
+          (reinterpret_cast<std::uintptr_t>(&insns[i]) & ~0xFFFULL) +
+          (static_cast<std::int64_t>(static_cast<std::uint64_t>(
+               ((insn >> 3) & 0x1FFFFC) | ((insn >> 29) & 3)) << 43) >> 31);
+      for (std::size_t j = i + 1; j < count; ++j) {
+        const std::uint32_t add = insns[j];
+        if ((add & 0xFF000000) == 0x91000000 && ((add >> 5) & 0x1F) == targetReg &&
+            (add & 0x1F) == targetReg) {
+          std::uint32_t imm12 = (add >> 10) & 0xFFF;
+          if (add & 0x400000)
+            imm12 <<= 12;
+          return page + imm12;
+        }
+        if ((add & 0x1F) == targetReg)
+          break;
+      }
+    }
+    // ADR
+    if ((insn & 0x9F000000) == 0x10000000) {
+      const std::int64_t imm = static_cast<std::int64_t>(static_cast<std::uint64_t>(
+          ((insn >> 3) & 0x1FFFFC) | (insn >> 29)) << 43) >> 43;
+      return reinterpret_cast<std::uintptr_t>(&insns[i]) + imm;
+    }
+  }
+  return 0;
+}
+
+// Reads the "selection_box" (line) material the engine uses for block outlines.
+Highlight::MaterialPtr resolveLineMaterial(const Resolved &r) {
+  const auto groupCommon = r.address[sig::RenderMaterialGroup];
+  if (!groupCommon)
+    return {};
+
+  const auto groupAddr =
+      resolveAdrpAdd(reinterpret_cast<const std::uint32_t *>(groupCommon), 2, 0);
+  if (!groupAddr)
+    return {};
+  auto *group = reinterpret_cast<void *>(groupAddr + offsets::kRenderMaterialGroupOffset);
+  if (!mem::plausibleObject(group))
+    return {};
+
+  const auto vtable = load<const void *>(group, 0);
+  if (!mem::plausibleObject(vtable))
+    return {};
+  const auto *slot = static_cast<const void *const *>(vtable) +
+                     kMaterialGroupGetMaterialSlot;
+  if (!mem::readable(slot, sizeof(void *)))
+    return {};
+  using GetMaterialFn = Highlight::MaterialPtr (*)(void *group, const void *hashedString);
+  auto getMaterial = reinterpret_cast<GetMaterialFn>(const_cast<void *>(*slot));
+  if (!mem::executable(reinterpret_cast<const void *>(getMaterial)))
+    return {};
+
+  HashedString name("selection_box");
+  if (!mem::readable(name.str.data(), name.str.size()))
+    return {};
+  // A shared_ptr is returned in two registers, so it must be received as the
+  // 16-byte struct.  Reading only the first register loses the control block.
+  Highlight::MaterialPtr material = getMaterial(group, &name);
+  if (!material || !mem::plausibleObject(material.data[0]))
+    return {};
+  return material;
 }
 
 // ── resolution ─────────────────────────────────────────────────────────────
@@ -478,6 +648,9 @@ public:
     out = {};
     out.handle = local;
     out.feet = box.feet();
+    out.top = box.maxY;
+    out.boxMin = {box.minX, box.minY, box.minZ};
+    out.boxMax = {box.maxX, box.maxY, box.maxZ};
     out.name = playerName(local);
     out.valid = true;
     out.sameSideAsLocal = true;
@@ -542,6 +715,9 @@ public:
       PlayerInfo info;
       info.handle = entry.actor;
       info.feet = box.feet();
+      info.top = box.maxY;
+      info.boxMin = {box.minX, box.minY, box.minZ};
+      info.boxMax = {box.maxX, box.maxY, box.maxZ};
       info.name = playerName(entry.actor);
       info.valid = true;
       info.health = load<float>(entry.actor, 0x2C0);      // best effort
@@ -612,9 +788,9 @@ public:
 
     query.slot = 0;
     query.stackCount = count;
-    const auto *item = mem::readPtr(stack, offsets::kItemStackItem);
-    if (const char *id = item ? itemDescription(item) : nullptr)
-      query.name = id;
+    std::string id;
+    if (itemDescription(itemOfStack(stack), id))
+      query.name = std::move(id);
     return query;
   }
 
@@ -639,12 +815,13 @@ public:
       const auto *stack = static_cast<const char *>(items.begin) + i * offsets::kItemStackSize;
       if (load<std::uint8_t>(stack, offsets::kItemStackCount) == 0)
         continue;
-      const auto *item = mem::readPtr(stack, offsets::kItemStackItem);
-      const char *id = item ? itemDescription(item) : nullptr;
-      if (id && std::string_view(id).find(name) != std::string_view::npos) {
+      std::string id;
+      if (!itemDescription(itemOfStack(stack), id))
+        continue;
+      if (id.find(name) != std::string::npos) {
         query.slot = static_cast<int>(i);
         query.stackCount = load<std::uint8_t>(stack, offsets::kItemStackCount);
-        query.name = id;
+        query.name = std::move(id);
         return query;
       }
     }
@@ -855,6 +1032,46 @@ EngineStatus Game::install() {
     Log::e("[gate] attack={} turn={} tick={}", hookedAttack, hookedTurn, hookedTick);
     uninstall();
     return status;
+  }
+
+  // ── optional: per-frame client update (hotbar packet path) ──────────────
+  // Not fatal: without it the bot still works, it just cannot switch slots.
+  const bool hookedClientUpdate =
+      r.address[sig::ClientInstanceUpdate] != 0 &&
+      pl::memory::hook(r.fn(sig::ClientInstanceUpdate),
+                       reinterpret_cast<void *>(&clientUpdateDetour),
+                       reinterpret_cast<void **>(&g_clientUpdateOriginal),
+                       pl::memory::HookPriority::Normal) == 0;
+
+  Hotbar::instance().bind(
+      reinterpret_cast<Hotbar::SendToServerFn>(r.fn(sig::LoopbackPacketSenderSendToServer)),
+      reinterpret_cast<Hotbar::GetPacketSenderFn>(r.fn(sig::ClientInstanceGetPacketSender)),
+      reinterpret_cast<Hotbar::CreatePacketFn>(r.fn(sig::MinecraftPacketsCreatePacket)));
+  if (!hookedClientUpdate)
+    Log::w("[gate] no per-frame update hook; hotbar switching needs the client instance");
+
+  // ── optional: world-space highlight ────────────────────────────────────
+  // Requires the render anchors *and* the engine's line material.  If any of
+  // them is missing we do not install the hook at all, so there is no detour
+  // running for nothing.
+  const auto lineMaterial = resolveLineMaterial(r);
+  Highlight::instance().bindFunctions(
+      reinterpret_cast<Highlight::TessBeginFn>(r.fn(sig::TessellatorBegin)),
+      reinterpret_cast<Highlight::TessColorFn>(r.fn(sig::TessellatorColor)),
+      reinterpret_cast<Highlight::TessVertexFn>(r.fn(sig::TessellatorVertex)),
+      reinterpret_cast<Highlight::RenderMeshFn>(r.fn(sig::MeshHelpersRenderMeshImmediately)),
+      lineMaterial);
+
+  if (Highlight::instance().available() && r.address[sig::RenderLevel]) {
+    const bool hookedRender =
+        pl::memory::hook(r.fn(sig::RenderLevel),
+                         reinterpret_cast<void *>(&renderLevelDetour),
+                         reinterpret_cast<void **>(&g_renderLevelOriginal),
+                         pl::memory::HookPriority::Normal) == 0;
+    if (!hookedRender)
+      Log::w("[gate] RenderLevel hook failed; player highlight disabled");
+  } else {
+    Log::w("[gate] world-space highlight unavailable; no RenderLevel hook installed");
   }
 
   g_resolved.store(true);

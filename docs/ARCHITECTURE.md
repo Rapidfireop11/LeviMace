@@ -147,17 +147,42 @@ the missing anchors.
   pointer is validated, the row is checked against `mprotect(PROT_READ|PROT_WRITE)`
   before the first write, and the analog vector and the flag word are written
   together so the movement solver sees a consistent state within one tick.
-* **hotbar**: not written. The inventory chain is read (to find the mace) but the
-  selected slot is never written, because there is no verified write-safe field
-  for it. `selectHotbarSlot()` therefore returns `false` and the bot requires the
-  mace to already be in the selected slot; returning `true` here is how a mod
-  ends up attacking with a pickaxe.
+* **hotbar**: not an input write, because the selected slot is
+  server-authoritative state. `Hotbar` sends the engine's own
+  `PlayerHotbarPacket` (`0x30`: VarInt slot, window id `0` = inventory, select
+  flag) through the game's `MinecraftPackets::createPacket` and
+  `LoopbackPacketSender::sendToServer`, i.e. exactly what the client transmits
+  when the player taps the hotbar. The payload offset is verified by reading back
+  the byte just written; a slot that is already selected is not re-sent. This is
+  what makes switching work on a server: the server owns the selection, so a
+  client-side field write would be rolled back.
 
 If the movement chain does not verify, the HUD shows **"movement unavailable"**
 and the bot falls back to the grounded technique. Aiming and attacking continue
 to work, because they do not depend on it.
 
 ---
+
+## 6b. World-space rendering (player highlight)
+
+`Highlight` hooks `LevelRenderer::renderLevel(void* this, ScreenContext* ctx, void* a3)`,
+which is the per-frame world render pass.
+
+* the Tessellator comes out of `ScreenContext+0xB0`, so geometry joins the same
+  pipeline as the level;
+* `LevelRenderer+0x430 -> LevelRendererPlayer`, whose `mCamPos` (`+0x614`) is the
+  camera origin: every vertex is emitted as `world - camPos`, the space the
+  tessellator works in;
+* `Tessellator::begin(mode=4 /*lines*/, vertexCount)`, `color(r,g,b,a)`,
+  `vertex(x,y,z)`, then `MeshHelpers::renderMeshImmediately` with the
+  `selection_box` material (resolved from `RenderMaterialGroupCommon`'s
+  ADRP+ADD pair) and a `0x58`-byte mesh scratch buffer;
+* the shader colour holder (`ScreenContext+0x30`, dirty flag `+0x10`) is saved
+  and restored around the draw.
+
+Each box is built from the actor's `AABBShapeComponent` — the same authoritative
+box targeting uses — so the highlight is the real hitbox. If any anchor or the
+material fails to resolve, the detour is never installed and no drawing happens.
 
 ## 7. Humanisation
 

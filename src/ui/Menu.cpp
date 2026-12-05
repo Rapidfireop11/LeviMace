@@ -1,5 +1,7 @@
 #include "ui/Menu.hpp"
 
+#include "render/Highlight.hpp"
+
 #include "bot/Bot.hpp"
 #include "common/Log.hpp"
 #include "LeviMaceMod.hpp"
@@ -24,6 +26,7 @@ const Config &defaults() {
 constexpr const char *kMainModule = "levimace";
 constexpr const char *kCombatModule = "levimace_combat";
 constexpr const char *kTechModule = "levimace_technique";
+constexpr const char *kVisualsModule = "levimace_visuals";
 
 struct PendingSave {
   bool dirty{};
@@ -87,6 +90,17 @@ void applyKey(const std::string &key, const std::string &value) {
     config.swingCooldownMs = std::clamp(asInt(), 300, 2000);
   } else if (key == "swingWhileFalling") {
     config.swingWhileFalling = on;
+  } else if (key == "autoSelectSlot") {
+    config.autoSelectSlot = on;
+  } else if (key == "highlightPlayers") {
+    config.highlightPlayers = on;
+    Highlight::instance().setEnabled(on);
+  } else if (key == "highlightTargetOnly") {
+    config.highlightTargetOnly = on;
+  } else if (key == "highlightRange") {
+    config.highlightRange = std::clamp(asFloat(), 8.0f, 128.0f);
+  } else if (key == "highlightThickness") {
+    config.highlightThickness = std::clamp(asFloat(), 0.005f, 0.1f);
   } else if (key == "humanisation") {
     config.humanisation = on;
   } else if (key == "aimSpeed") {
@@ -230,8 +244,30 @@ bool Menu::registerUi(const std::string &modId, bool engineReady, const EngineSt
   if (!technique.registerModule())
     Log::w("[menu] technique module registration failed");
 
+  // ── visuals + automation ────────────────────────────────────────────────
+  pl::modmenu::ModuleBuilder visuals(kVisualsModule, "LeviMace - Visuals");
+  visuals.description("Player highlight and automatic slot switching.")
+      .modId(mModId)
+      .defaultEnabled(true)
+      .onToggle([](std::string_view, bool) {})
+      .config("highlightPlayers", "Highlight players (ESP)",
+              pl::modmenu::ConfigType::Toggle, defaults().highlightPlayers ? "true" : "false")
+      .config("highlightRange", "Highlight range (blocks)",
+              pl::modmenu::ConfigType::SliderFloat,
+              fmt::format("{}", defaults().highlightRange), "8", "128")
+      .config("highlightTargetOnly", "Highlight only the current target",
+              pl::modmenu::ConfigType::Toggle, "false")
+      .config("highlightThickness", "Box line thickness",
+              pl::modmenu::ConfigType::SliderFloat,
+              fmt::format("{}", defaults().highlightThickness), "0.005", "0.1")
+      .config("autoSelectSlot", "Switch hotbar slot automatically",
+              pl::modmenu::ConfigType::Toggle, defaults().autoSelectSlot ? "true" : "false");
+
+  if (!visuals.registerModule())
+    Log::w("[menu] visuals module registration failed");
+
   mRegistered = true;
-  Log::i("[menu] registered 3 modules");
+  Log::i("[menu] registered 4 modules");
   return true;
 }
 
@@ -243,7 +279,8 @@ void Menu::shutdown() {
   // nothing left to flush here beyond clearing the flag.
   pending().dirty = false;
 
-  for (const char *id : {kMainModule, kCombatModule, kTechModule, "levimace_status"})
+  for (const char *id : {kMainModule, kCombatModule, kTechModule, kVisualsModule,
+                          "levimace_status"})
     pl::modmenu::unregisterModule(id);
 
   mRegistered = false;

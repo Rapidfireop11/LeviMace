@@ -82,7 +82,8 @@ SOURCES=(
   src/combat/MaceMath.cpp src/combat/LegitSimulator.cpp
   src/combat/AimController.cpp src/combat/TargetTracker.cpp
   src/game/SignatureScanner.cpp src/game/Memory.cpp src/game/Vec.cpp
-  src/bot/Bot.cpp src/game/Game.cpp src/game/InputBridge.cpp
+  src/bot/Bot.cpp src/game/Game.cpp src/game/Hotbar.cpp src/game/InputBridge.cpp
+  src/render/Highlight.cpp
   src/ui/Hud.cpp src/ui/Menu.cpp
   src/LeviMaceMod.cpp src/main.cpp
 )

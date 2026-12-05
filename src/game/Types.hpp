@@ -46,6 +46,12 @@ struct PlayerInfo {
   const void *handle{};
   std::string name;
   Vec3 feet{};
+  // The actor's authoritative AABB, straight from AABBShapeComponent.  The
+  // highlight draws this box rather than an approximation, so what you see is
+  // the engine's hitbox.
+  Vec3 boxMin{};
+  Vec3 boxMax{};
+  float top{};
   float health{20.0f};
   bool valid{};
   bool sameSideAsLocal{};

@@ -63,6 +63,21 @@ struct Config {
   int swingCooldownMs = 650;   // mace recovery is ~1.65 s at full charge
   bool swingWhileFalling = true;
 
+  // ── player highlight (ESP) ───────────────────────────────────────────────
+  bool highlightPlayers = true;   // world-space box around every nearby player
+  float highlightRange = 48.0f;   // blocks; independent of the target range
+  bool highlightTargetOnly = false;
+  // ARGB.  The target uses the first colour, everyone else the second.
+  std::uint32_t highlightTargetColor = 0xFF3FB950u;
+  std::uint32_t highlightOtherColor = 0xFF5C6B7Cu;
+  // Line width in world units (0.02 is roughly a vanilla block outline).
+  float highlightThickness = 0.02f;
+
+  // ── automatic slot switching ─────────────────────────────────────────────
+  // Select the mace slot automatically via the engine's hotbar packet.  Turning
+  // this off means the player selects it, which is also supported.
+  bool autoSelectSlot = true;
+
   // ── humanisation ─────────────────────────────────────────────────────────
   bool humanisation = true;
   float aimSpeed = 180.0f;    // degrees per second

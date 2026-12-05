@@ -105,6 +105,26 @@ const std::vector<Field> &fields() {
       {"swingWhileFalling", Field::Kind::Bool, "Require a 1.5 block fall before swinging",
        "Require a 1.5 block fall so the mace smash bonus applies.", 0, 0, {}},
 
+      {"highlightPlayers", Field::Kind::Bool, "Highlight players (ESP)",
+       "Draw a world-space box around nearby players. Works in single-player and "
+       "on servers; it needs no server permission because nothing leaves the client.",
+       0, 0, {}},
+      {"highlightRange", Field::Kind::Number, "Highlight range (blocks)",
+       "How far away a player is still highlighted.", 8, 128, {}},
+      {"highlightTargetOnly", Field::Kind::Bool, "Highlight only the current target",
+       "Draw one box instead of one per nearby player.", 0, 0, {}},
+      {"highlightTargetColor", Field::Kind::Integer, "Target box colour (ARGB)",
+       "32-bit colour, for example 4282352984 is green.", 0, 4294967295.0, {}},
+      {"highlightOtherColor", Field::Kind::Integer, "Other boxes colour (ARGB)",
+       "32-bit colour used for players that are not the current target.", 0,
+       4294967295.0, {}},
+      {"highlightThickness", Field::Kind::Number, "Box line thickness",
+       "Size of the line box in world units.", 0.005, 0.1, {}},
+
+      {"autoSelectSlot", Field::Kind::Bool, "Switch hotbar slot automatically",
+       "Selects the mace slot with the same hotbar packet the game sends when you "
+       "tap the hotbar. Turn this off to pick the slot yourself.", 0, 0, {}},
+
       {"humanisation", Field::Kind::Bool, "Humanise input",
        "Aim smoothing, reaction time, timing jitter and deliberate misses.", 0, 0, {}},
       {"aimSpeed", Field::Kind::Number, "Aim speed (degrees/second)",
@@ -229,6 +249,13 @@ bool load(const std::string &path, Config &out) {
   readBool(json, "simulatePing", value.simulatePing);
   readNumber(json, "simulatedPingMs", value.simulatedPingMs, 0.0f, 150.0f);
 
+  readBool(json, "highlightPlayers", value.highlightPlayers);
+  readNumber(json, "highlightRange", value.highlightRange, 8.0f, 128.0f);
+  readBool(json, "highlightTargetOnly", value.highlightTargetOnly);
+  readNumber(json, "highlightTargetColor", value.highlightTargetColor, 0u, 4294967295u);
+  readNumber(json, "highlightOtherColor", value.highlightOtherColor, 0u, 4294967295u);
+  readNumber(json, "highlightThickness", value.highlightThickness, 0.005f, 0.1f);
+  readBool(json, "autoSelectSlot", value.autoSelectSlot);
   readBool(json, "debugLog", value.debugLog);
   readNumber(json, "rngSeed", value.rngSeed, 0u, 4294967295u);
 
@@ -278,6 +305,13 @@ bool save(const std::string &path, const Config &value) {
   json["simulatePing"] = value.simulatePing;
   json["simulatedPingMs"] = value.simulatedPingMs;
 
+  json["highlightPlayers"] = value.highlightPlayers;
+  json["highlightRange"] = value.highlightRange;
+  json["highlightTargetOnly"] = value.highlightTargetOnly;
+  json["highlightTargetColor"] = value.highlightTargetColor;
+  json["highlightOtherColor"] = value.highlightOtherColor;
+  json["highlightThickness"] = value.highlightThickness;
+  json["autoSelectSlot"] = value.autoSelectSlot;
   json["debugLog"] = value.debugLog;
   json["rngSeed"] = value.rngSeed;
 

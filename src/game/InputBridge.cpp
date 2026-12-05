@@ -1,5 +1,7 @@
 #include "game/InputBridge.hpp"
 
+#include "game/Hotbar.hpp"
+
 #include "common/Log.hpp"
 #include "common/Scheduler.hpp"
 #include "common/Util.hpp"
@@ -276,9 +278,9 @@ void InputBridge::refresh() {
   mCapabilities = {};
   resolveMoveInput();
 
-  // Hotbar selection is deliberately never claimed: there is no verified
-  // selected-slot field on this build (see selectHotbarSlot()).
-  mCapabilities.hotbar = false;
+  // Hotbar selection is available exactly when the packet path resolved
+  // (see Hotbar.hpp); the flag is reported, never assumed.
+  mCapabilities.hotbar = Hotbar::instance().available();
   mCapabilities.useItem = true;
 
   if (!mCapabilities.movement) {
@@ -363,21 +365,13 @@ void InputBridge::pressUse() {
 }
 
 bool InputBridge::selectHotbarSlot(int slot) {
-  if (slot < 0 || slot > 8)
+  if (slot < 0 || slot >= offsets::kHotbarSlots)
     return false;
-
-  // No verified, write-safe hotbar selection exists on this build: the selected
-  // slot lives behind the inventory component, whose layout we have not
-  // confirmed, and writing an unverified field in there corrupts the container.
-  // So this reports the truth - not applied - and the caller is expected to
-  // treat it as a hard failure rather than pretending the right item is in hand.
-  if (!mHotbarWarned) {
-    mHotbarWarned = true;
-    Log::w("[input] hotbar selection is not available on this build; equip the "
-           "mace by hand or put it in the selected slot");
-  }
-  (void)slot;
-  return false;
+  // Slot selection is a *network* action in Bedrock (the server owns the
+  // selection), so it is not an input-bridge concern: it lives in Hotbar and
+  // goes out as the engine's own PlayerHotbarPacket.  Delegating here keeps the
+  // one caller (Bot::requestSlot) honest.
+  return Hotbar::instance().select(slot);
 }
 
 } // namespace levimace
