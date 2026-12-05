@@ -34,6 +34,7 @@
 #include "game/SignatureScanner.hpp"
 
 #include "bot/Bot.hpp"
+#include "ui/Hud.hpp"
 #include "common/Log.hpp"
 
 #include <pl/Logger.hpp>
@@ -569,6 +570,9 @@ public:
 
     query.slot = 0;
     query.stackCount = count;
+    const auto *item = mem::readPtr(stack, offsets::kItemStackItem);
+    if (const char *id = item ? itemDescription(item) : nullptr)
+      query.name = id;
     return query;
   }
 
@@ -598,6 +602,7 @@ public:
       if (id && std::string_view(id).find(name) != std::string_view::npos) {
         query.slot = static_cast<int>(i);
         query.stackCount = load<std::uint8_t>(stack, offsets::kItemStackCount);
+        query.name = id;
         return query;
       }
     }
@@ -636,7 +641,15 @@ public:
       return false;
     if (!g_localPlayer.load(std::memory_order_relaxed))
       return false;
-    return g_useItemOriginal(g_attackTarget.load(std::memory_order_relaxed));
+    auto *gameMode = g_attackTarget.load(std::memory_order_relaxed);
+    if (!gameMode || !mem::plausibleObject(gameMode))
+      return false;
+    // Only if something is actually in hand: with an empty hand the engine's
+    // use path is a no-op that still costs a round of inventory sync.
+    const auto held = heldItem();
+    if (held.slot < 0)
+      return false;
+    return g_useItemOriginal(gameMode);
   }
 
   bool useItem() override {
@@ -700,7 +713,14 @@ IGameAccess &Game::access() { return gAccess; }
 
 ViewRotation Game::viewRotation() const { return gAccess.viewRotation(); }
 
-void Game::onLocalTick() { Bot::instance().onLocalTick(); }
+void Game::onLocalTick() {
+  // Both run on the game thread: the bot's state machine first (so the HUD shows
+  // this tick's state), then the overlay submission.  Hud::onGameTick() throttles
+  // itself and is safe when the bot is disabled, which is exactly when the panel
+  // still needs to say "off".
+  Bot::instance().onLocalTick();
+  Hud::instance().onGameTick();
+}
 
 EngineStatus Game::install() {
   EngineStatus &status = mImpl->status;

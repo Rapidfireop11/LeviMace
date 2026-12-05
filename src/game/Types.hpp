@@ -53,8 +53,11 @@ struct PlayerInfo {
 
 // Inventory slots the bot needs to reach by hotbar index (0..8).
 struct SlotQuery {
-  int slot{-1};      // -1 when absent
+  int slot{-1};          // -1 when absent
   int stackCount{};
+  // Description id of the item, e.g. "minecraft:mace".  Empty when absent or
+  // when the id could not be read; callers must treat empty as "not this item".
+  std::string name;
 };
 
 // Engine view rotation, in degrees, Bedrock convention:

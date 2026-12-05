@@ -41,7 +41,6 @@ and the predicted damage. The overlay can be hidden from the *LeviMace* page.
 | `aimTolerance` | `5` | how many degrees of error still count as "on target" |
 | `swingCooldownMs` | `650` | minimum time between swings |
 | `swingWhileFalling` | `true` | allow the swing during the fall |
-| `swapToMace` | `true` | select the mace before diving |
 | `useWindBurstChain` | `true` | re-launch with wind burst after a hit |
 
 ### Technique
@@ -62,6 +61,14 @@ and the predicted damage. The overlay can be hidden from the *LeviMace* page.
 
 All values are clamped on load *and* on write, so a hand-edited `config.json`
 cannot put the mod into a state the code does not expect.
+
+## Requirement: select your mace slot
+
+This build has no verified way to change the selected hotbar slot, so **put the
+mace in the slot you have selected before enabling the bot**. The mod checks that
+a mace is in the hotbar and refuses to swing without one; it cannot switch to it
+for you. (Writing an unverified field inside the inventory container is how mods
+corrupt item stacks.)
 
 ## Notes
 

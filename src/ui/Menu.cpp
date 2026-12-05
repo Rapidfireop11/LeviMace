@@ -5,6 +5,7 @@
 #include "LeviMaceMod.hpp"
 #include "config/Config.hpp"
 
+#include <fmt/format.h>
 #include <pl/ModMenu.hpp>
 
 #include <algorithm>
@@ -13,6 +14,12 @@
 
 namespace levimace {
 namespace {
+
+// The compile-time defaults, i.e. exactly what a fresh install gets.
+const Config &defaults() {
+  static const Config config;
+  return config;
+}
 
 constexpr const char *kMainModule = "levimace";
 constexpr const char *kCombatModule = "levimace_combat";
@@ -80,8 +87,6 @@ void applyKey(const std::string &key, const std::string &value) {
     config.swingCooldownMs = std::clamp(asInt(), 300, 2000);
   } else if (key == "swingWhileFalling") {
     config.swingWhileFalling = on;
-  } else if (key == "swapToMace") {
-    config.swapToMace = on;
   } else if (key == "humanisation") {
     config.humanisation = on;
   } else if (key == "aimSpeed") {
@@ -151,6 +156,10 @@ bool Menu::registerUi(const std::string &modId, bool engineReady, const EngineSt
 
   const auto config = Bot::instance().config();
 
+
+  // Every default below reads from config::Config::defaults() instead of a
+  // literal, so the menu, the shipped config.json and the code cannot disagree.
+
   pl::modmenu::ModuleBuilder main(kMainModule, "LeviMace");
   main.description("Automated mace combat.")
       .modId(mModId)
@@ -160,10 +169,9 @@ bool Menu::registerUi(const std::string &modId, bool engineReady, const EngineSt
       .config("enabled", "Enabled", pl::modmenu::ConfigType::Toggle,
               config.enabled ? "true" : "false")
       .config("targetRange", "Target range (blocks)", pl::modmenu::ConfigType::SliderFloat,
-              "24", "4", "64")
+              fmt::format("{}", defaults().targetRange), "4", "64")
       .config("ignoreFriends", "Skip friends", pl::modmenu::ConfigType::Toggle, "true")
-      .config("flightMode", "Flight technique", pl::modmenu::ConfigType::Radio,
-              std::to_string(static_cast<int>(config.flightMode)), "0", "2")
+      .config("flightMode", "Flight technique", pl::modmenu::ConfigType::Radio, "0", "0", "2")
       .config("debugLog", "Verbose log", pl::modmenu::ConfigType::Toggle, "false");
 
   if (!main.registerModule())
@@ -175,23 +183,24 @@ bool Menu::registerUi(const std::string &modId, bool engineReady, const EngineSt
       .defaultEnabled(true)
       .onConfigChanged(&onChanged)
       .config("attackRange", "Attack range (blocks)", pl::modmenu::ConfigType::SliderFloat,
-              "3.4", "2", "6")
+              fmt::format("{}", defaults().attackRange), "2", "6")
       .config("aimTolerance", "Aim tolerance (degrees)",
-              pl::modmenu::ConfigType::SliderFloat, "6", "1", "20")
+              pl::modmenu::ConfigType::SliderFloat,
+              fmt::format("{}", defaults().aimTolerance), "1", "20")
       .config("swingCooldownMs", "Minimum time between hits (ms)",
-              pl::modmenu::ConfigType::SliderInt, "650", "300", "2000")
+              pl::modmenu::ConfigType::SliderInt,
+              std::to_string(defaults().swingCooldownMs), "300", "2000")
       .config("swingWhileFalling", "Require a 1.5 block fall before swinging",
               pl::modmenu::ConfigType::Toggle, "true")
-      .config("swapToMace", "Auto select mace", pl::modmenu::ConfigType::Toggle, "true")
       .config("humanisation", "Humanise input", pl::modmenu::ConfigType::Toggle, "true")
       .config("aimSpeed", "Aim speed (deg/s)", pl::modmenu::ConfigType::SliderFloat,
-              "240", "40", "900")
+              fmt::format("{}", defaults().aimSpeed), "40", "900")
       .config("aimWobble", "Aim wobble (degrees)", pl::modmenu::ConfigType::SliderFloat,
-              "1.4", "0", "6")
-      .config("missChance", "Miss chance", pl::modmenu::ConfigType::SliderFloat, "0.04",
-              "0", "0.5")
+              fmt::format("{}", defaults().aimWobble), "0", "6")
+      .config("missChance", "Miss chance", pl::modmenu::ConfigType::SliderFloat,
+              fmt::format("{}", defaults().missChance), "0", "0.5")
       .config("jitterMs", "Timing jitter (ms)", pl::modmenu::ConfigType::SliderFloat,
-              "40", "0", "120");
+              fmt::format("{}", defaults().jitterMs), "0", "120");
 
   if (!combat.registerModule())
     Log::w("[menu] combat module registration failed");
@@ -202,11 +211,12 @@ bool Menu::registerUi(const std::string &modId, bool engineReady, const EngineSt
       .defaultEnabled(true)
       .onConfigChanged(&onChanged)
       .config("attackHeight", "Attack height (blocks)", pl::modmenu::ConfigType::SliderFloat,
-              "14", "6", "40")
+              fmt::format("{}", defaults().attackHeight), "1", "40")
       .config("diveStartHeight", "Dive start height (blocks)",
-              pl::modmenu::ConfigType::SliderFloat, "6", "2", "24")
+              pl::modmenu::ConfigType::SliderFloat,
+              fmt::format("{}", defaults().diveStartHeight), "2", "24")
       .config("maxAscent", "Maximum ascent (blocks)", pl::modmenu::ConfigType::SliderFloat,
-              "40", "10", "80")
+              fmt::format("{}", defaults().maxAscent), "10", "80")
       .config("useWindBurstChain", "Wind burst chaining", pl::modmenu::ConfigType::Toggle,
               "true")
       .config("autoRecover", "Automatic recovery", pl::modmenu::ConfigType::Toggle, "true")
@@ -214,7 +224,8 @@ bool Menu::registerUi(const std::string &modId, bool engineReady, const EngineSt
       .config("simulatePing", "Simulate network latency", pl::modmenu::ConfigType::Toggle,
               "true")
       .config("simulatedPingMs", "Simulated latency (ms)",
-              pl::modmenu::ConfigType::SliderFloat, "35", "0", "150");
+              pl::modmenu::ConfigType::SliderFloat,
+              fmt::format("{}", defaults().simulatedPingMs), "0", "150");
 
   if (!technique.registerModule())
     Log::w("[menu] technique module registration failed");

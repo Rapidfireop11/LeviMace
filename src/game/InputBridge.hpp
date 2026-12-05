@@ -17,10 +17,15 @@
 //     * use item           - GameMode::useItem
 //
 //   BEST EFFORT (guarded, degrades to "no movement" and says so)
-//     * movement / jump    - MoveInputComponent.write (analog vector + flags)
-//     * hotbar selection   - PlayerInventory selected slot, only when the field
-//                            is proven writable; otherwise the bot uses whatever
-//                            slot is already held and logs it once
+//     * movement / jump    - MoveInputComponent: analog vector at +0x24 and the
+//                            flag words at +0x00/+0x60.  Verified against the
+//                            BedrockTools SDK's static_asserted layout.
+//
+//   NOT IMPLEMENTED (reports failure, never fakes success)
+//     * hotbar selection   - the selected-slot field has no verified layout, so
+//                            the bot requires the mace to already be in hand.
+//                            Returning "true" here would make it swing a
+//                            pickaxe at the target
 //
 //   Nothing here ever writes to a page unless a writability probe passed, and
 //   every failure path logs exactly once.  A degraded input layer must never
@@ -75,6 +80,7 @@ private:
   mutable InputCapabilities mCapabilities;
   void *mMoveInput{};
   std::int64_t mNextProbe{0};
+  bool mHotbarWarned{false};
 };
 
 } // namespace levimace

@@ -62,7 +62,6 @@ struct Config {
   float aimTolerance = 5.0f;   // degrees; never swing outside this cone
   int swingCooldownMs = 650;   // mace recovery is ~1.65 s at full charge
   bool swingWhileFalling = true;
-  bool swapToMace = true;
 
   // ── humanisation ─────────────────────────────────────────────────────────
   bool humanisation = true;

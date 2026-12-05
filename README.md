@@ -136,10 +136,15 @@ original, and the mod says so at runtime instead of pretending:
    screen space, which is worse than nothing. Not included.
 3. **No arm-swing animation** on synthetic attacks, matching the other native
    Bedrock mods.
-4. **Version-gated.** The build fingerprint must match one of the known
-   profiles, or the mod registers a "why it is inactive" panel and does nothing.
-   That is deliberate: guessing offsets on an unknown build corrupts memory.
-5. **Anti-cheat.** Everything here is normal player input, but "perfect aim at a
+4. **No hotbar switching.** There is no verified field for the selected hotbar
+   slot, so the mace must be in the slot you have selected. The mod checks for a
+   mace and refuses to swing without one; it will not fake a swap through an
+   unverified write into the inventory container.
+5. **Version-gated.** Only 1.26.60.04 ships a measured profile. Other builds are
+   fingerprinted, logged and remembered, but if the byte patterns fail to resolve
+   the mod stays inactive and says why. Guessing offsets on an unknown build
+   corrupts memory.
+6. **Anti-cheat.** Everything here is normal player input, but "perfect aim at a
    fixed cadence" is a behavioural signature. Humanisation reduces it; nothing
    removes it. Use it where you are allowed to.
 
@@ -178,9 +183,11 @@ third_party/               fmt (for preloader's headers), nlohmann/json
 * Ported from **auto-elytra-mace** by *Velox* (MIT), whose behaviour and
   humanisation rules this follows.
 * Built against **LeviLauncher** / **Preloader** by LiteLDev.
-* Field offsets and build fingerprints were cross-checked against the open
-  **BedrockTools** SDK (MIT, RadiantByte) and against the layout used by the
-  native PvP mods that ship for LeviLauncher.
+* Field offsets were cross-checked against the open **BedrockTools** SDK (MIT,
+  RadiantByte) and the offset table of the native **CombatAssist** mod; both
+  references are vendored under `tools/reference/` and diffed by
+  `tools/check-offsets.py` on every build. The seven byte patterns match
+  CombatAssist's generated signature table byte for byte.
 * `third_party/fmt` — MIT. `third_party/nlohmann` — MIT.
 
 This project is MIT licensed; see [LICENSE](LICENSE).

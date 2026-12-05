@@ -15,7 +15,6 @@
   "aimTolerance": 5.0,
   "swingCooldownMs": 650,
   "swingWhileFalling": true,
-  "swapToMace": true,
   "humanisation": true,
   "aimSpeed": 180.0,
   "aimWobble": 1.2,

@@ -121,19 +121,20 @@ come back.
 
 ## 5. Build gating
 
-`Signatures.hpp` holds three things:
+`Signatures.hpp` holds two things:
 
-1. **patterns** — byte sequences matched against the module's executable
+1. **patterns** — 32–64 byte prologues matched against the module's executable
    segments; a match that is not unique is rejected,
-2. **rva fingerprints** — per-build offsets of the seven anchors; the build is
-   identified by *four or more* rvas agreeing, never by a version string,
-3. **fallback rvas** — if a pattern stops matching, the profile's rva is used,
-   but only from a profile that already matched other anchors.
+2. **build profiles** — the measured rvas of those anchors, per build. A profile
+   matches only when *every* rva it lists agrees; a version string is never
+   trusted.
 
-If the core three anchors cannot be resolved, `Game::install()` refuses and
-`LeviMaceMod::enable()` registers a diagnostic panel instead of the controls,
-and writes `data/unsupported_build.txt`. Acting on unverified offsets is how a
-mod corrupts a world.
+An unlisted build whose patterns all resolve is fingerprinted, logged and
+written to `data/build-<id>.json` — a unique pattern match is real evidence, so
+the mod runs and the file can be turned into a permanent profile. If a *pattern*
+fails to resolve, `Game::install()` refuses, `LeviMaceMod::enable()` registers a
+diagnostic panel instead of the controls, and `data/unsupported_build.txt` names
+the missing anchors.
 
 ---
 
@@ -147,8 +148,10 @@ mod corrupts a world.
   before the first write, and the analog vector and the flag word are written
   together so the movement solver sees a consistent state within one tick.
 * **hotbar**: not written. The inventory chain is read (to find the mace) but the
-  selected slot is not written, because there is no verified write-safe field for
-  it; pretending otherwise is how a mod starts attacking with a pickaxe.
+  selected slot is never written, because there is no verified write-safe field
+  for it. `selectHotbarSlot()` therefore returns `false` and the bot requires the
+  mace to already be in the selected slot; returning `true` here is how a mod
+  ends up attacking with a pickaxe.
 
 If the movement chain does not verify, the HUD shows **"movement unavailable"**
 and the bot falls back to the grounded technique. Aiming and attacking continue
@@ -178,7 +181,8 @@ session can be replayed.
 
 | Situation | Behaviour |
 | --- | --- |
-| unknown Minecraft build | refuse to install hooks; diagnostic panel; log |
+| unknown Minecraft build | fingerprint + log + `data/build-<id>.json`, then run if all patterns resolved |
+| patterns no longer resolve | refuse to install hooks; diagnostic panel; `unsupported_build.txt` |
 | `libminecraftpe.so` not mapped yet | retry on the next `enable()` |
 | movement component not found | aim/attack only, HUD warning |
 | no mace / no elytra / no rockets | `Stunned` state, one toast, no spam |
@@ -196,6 +200,9 @@ shipped patterns' length, build profiles' required rvas, scheduler ordering and
 nesting, config round-trip and schema, humanisation bounds, target scoring and
 friend filtering, the aim sign convention with a fake engine, and angle maths.
 
-It is deliberately *not* a test of the engine binding: that cannot be tested
-without a phone, which is why the binding refuses to act unless the build
-fingerprint matches.
+It is deliberately *not* a test of the engine binding: that cannot be executed
+without a phone. What *is* testable about the binding is tested: every field
+offset is pinned (232 checks), the five function prologues are pinned against the
+reference signature table, the AABB offset is asserted to be a derived sum rather
+than a guessed number, and `tools/check-offsets.py` diffs the whole table against
+the vendored SDK on every build.

@@ -141,6 +141,7 @@ private:
   std::int64_t mNextFireworkMs{0};
   std::int64_t mNextRecoveryCheckMs{0};
   std::string mTargetName;
+  bool mSelectWarned{false};
 };
 
 } // namespace levimace

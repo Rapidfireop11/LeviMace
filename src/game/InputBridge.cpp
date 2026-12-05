@@ -276,10 +276,9 @@ void InputBridge::refresh() {
   mCapabilities = {};
   resolveMoveInput();
 
-  // Hotbar selection has no verified direct write.  We only claim the
-  // capability when the inventory pointer chain resolved; otherwise the bot
-  // keeps whatever slot the player already holds.
-  mCapabilities.hotbar = mCapabilities.movement;
+  // Hotbar selection is deliberately never claimed: there is no verified
+  // selected-slot field on this build (see selectHotbarSlot()).
+  mCapabilities.hotbar = false;
   mCapabilities.useItem = true;
 
   if (!mCapabilities.movement) {
@@ -366,14 +365,18 @@ void InputBridge::pressUse() {
 bool InputBridge::selectHotbarSlot(int slot) {
   if (slot < 0 || slot > 8)
     return false;
-  if (!mCapabilities.hotbar) {
-    Log::d("[input] hotbar selection unavailable, keeping current slot");
-    return false;
+
+  // No verified, write-safe hotbar selection exists on this build: the selected
+  // slot lives behind the inventory component, whose layout we have not
+  // confirmed, and writing an unverified field in there corrupts the container.
+  // So this reports the truth - not applied - and the caller is expected to
+  // treat it as a hard failure rather than pretending the right item is in hand.
+  if (!mHotbarWarned) {
+    mHotbarWarned = true;
+    Log::w("[input] hotbar selection is not available on this build; equip the "
+           "mace by hand or put it in the selected slot");
   }
-  // TODO(capability): the selected-slot field is only write-safe on builds where
-  // the inventory pointer chain is verified.  Until then the bot attacks with
-  // the held slot; Game::access().findItem() still reports where the mace is.
-  Log::d("[input] hotbar -> {} (not applied on this build)", slot);
+  (void)slot;
   return false;
 }
 

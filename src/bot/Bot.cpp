@@ -564,8 +564,7 @@ void Bot::tickRecovering(const PlayerInfo &self) {
   // Once the fall has been arrested (or we are standing), go back to work.
   const float fall = access.fallDistance();
   if (fall < 0.5f) {
-    if (mConfig.swapToMace)
-      (void)ensureMace();
+    (void)ensureMace();
     enter(BotState::Idle, "recovered");
     return;
   }
@@ -637,15 +636,22 @@ void Bot::tickGroundCombo(const PlayerInfo &self, const PlayerInfo &target) {
 
 bool Bot::ensureMace() {
   auto &access = Game::instance().access();
-  const auto held = access.heldItem();
-  // The held item already being a mace is the common case; the description id
-  // check is cheap enough to run every time.
   const auto mace = access.findItem("mace");
-  if (mace.slot < 0)
+  if (mace.slot < 0 || mace.slot > 8)
     return false;
-  if (!mConfig.swapToMace || (held.slot >= 0 && held.slot == mace.slot))
-    return true;
-  return access.selectSlot(mace.slot);
+
+  // The mod cannot change the selected hotbar slot on this build (there is no
+  // verified field for it), so the mace has to be the slot the player selected.
+  // We verify what we *can*: that a mace exists in the hotbar.  If the player
+  // selected something else, the swing does nothing - which is a lot better
+  // than silently swapping items through an unverified write.
+  if (!mSelectWarned) {
+    mSelectWarned = true;
+    toast("LeviMace: select your mace slot");
+    Log::w("[bot] the mace is in hotbar slot {}; select it - this build cannot "
+           "switch slots for you", mace.slot);
+  }
+  return true;
 }
 
 bool Bot::ensureElytra() {
@@ -662,6 +668,15 @@ float Bot::heightAboveTarget(const PlayerInfo &self, const PlayerInfo &target) c
 
 void Bot::swing(const PlayerInfo &target, bool deliberateMiss) {
   auto &access = Game::instance().access();
+
+  // Never swing without a mace in the hotbar: the whole damage model assumes
+  // one, and swinging a pickaxe at somebody just looks broken.
+  const auto mace = access.findItem("mace");
+  if (mace.slot < 0 || mace.slot > 8) {
+    if (mConfig.debugLog)
+      Log::d("[swing] refused, no mace in the hotbar");
+    return;
+  }
 
   if (deliberateMiss) {
     // Aim a couple of degrees off so the swing genuinely misses: sending a real

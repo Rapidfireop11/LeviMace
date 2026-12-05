@@ -104,8 +104,6 @@ const std::vector<Field> &fields() {
        "Mace recovery is about 1.65 s at full charge; this is the floor.", 300, 2000, {}},
       {"swingWhileFalling", Field::Kind::Bool, "Require a 1.5 block fall before swinging",
        "Require a 1.5 block fall so the mace smash bonus applies.", 0, 0, {}},
-      {"swapToMace", Field::Kind::Bool, "Auto select mace",
-       "Switch the hotbar to the mace before attacking.", 0, 0, {}},
 
       {"humanisation", Field::Kind::Bool, "Humanise input",
        "Aim smoothing, reaction time, timing jitter and deliberate misses.", 0, 0, {}},
@@ -219,7 +217,6 @@ bool load(const std::string &path, Config &out) {
   readNumber(json, "aimTolerance", value.aimTolerance, 1.0f, 20.0f);
   readNumber(json, "swingCooldownMs", value.swingCooldownMs, 300, 2000);
   readBool(json, "swingWhileFalling", value.swingWhileFalling);
-  readBool(json, "swapToMace", value.swapToMace);
 
   readBool(json, "humanisation", value.humanisation);
   readNumber(json, "aimSpeed", value.aimSpeed, 40.0f, 900.0f);
@@ -269,7 +266,6 @@ bool save(const std::string &path, const Config &value) {
   json["aimTolerance"] = value.aimTolerance;
   json["swingCooldownMs"] = value.swingCooldownMs;
   json["swingWhileFalling"] = value.swingWhileFalling;
-  json["swapToMace"] = value.swapToMace;
 
   json["humanisation"] = value.humanisation;
   json["aimSpeed"] = value.aimSpeed;
