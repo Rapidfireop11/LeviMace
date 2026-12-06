@@ -63,10 +63,14 @@ manifest = {
     "icon": "icon.png",
     "overwrite_files": ["icon.png"],
     "overwrite_folders": [],
-    # 1.26.60 is the only build with a measured profile.  Unknown builds are
-    # still fingerprinted and learned at runtime, but the launcher greys the mod
-    # out for versions we have not measured - that is the honest default.
-    "minecraft_versions": ["1.26.60.*"],
+    # 1.26.60 is the only build with a *measured profile* (pinned rvas).  That
+    # is not the same as the only build the mod can run on: every anchor is
+    # found by bytescanning the library at load, and a build whose patterns
+    # miss is either learned from a partial match or refused with a report
+    # written for the developer.  Listing only 1.26.60 made the launcher skip
+    # the mod on newer builds, which cannot be tested at all - so the range is
+    # open and the gate stays the thing that decides.
+    "minecraft_versions": ["1.26.*"],
 }
 json.dump(manifest, sys.stdout, indent=2)
 sys.stdout.write("\n")

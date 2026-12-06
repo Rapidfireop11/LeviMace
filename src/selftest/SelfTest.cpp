@@ -19,6 +19,7 @@
 #include "common/Scheduler.hpp"
 #include "common/Util.hpp"
 #include "config/Config.hpp"
+#include "game/SigReport.hpp"
 #include "game/SignatureScanner.hpp"
 #include "game/Signatures.hpp"
 
@@ -679,6 +680,126 @@ void testFeatureInventory() {
   check(Highlight::kVerticesPerBox == 24, "the ESP vertex count matches the box geometry");
 }
 
+
+// ── build report ───────────────────────────────────────────────────────────
+// The report is how an unknown build gets ported without moving a 200 MB
+// library off the device, so its two halves must be exact: the pattern cut has
+// to preserve wildcards and fixed bytes, and the fuzzy search has to stop at the
+// longest cut that is still unique.
+void testBuildReport() {
+  using namespace levimace::sig;
+
+  // A pattern with wildcards in the middle: the cut keeps them in place.
+  // 18 fixed bytes, two wildcards, in the shape of a real prologue.
+  const std::string_view pattern =
+      "FF 43 07 D1 FD 7B ?? ?? F8 5F 1A A9 F6 57 1B A9 FC 6F 02 A9";
+  check(fixedBytesIn(pattern) == 18, "wildcards are not counted as fixed bytes");
+  check(truncatePattern(pattern, 6) == "FF 43 07 D1 FD 7B",
+        "a cut stops after the requested number of fixed bytes");
+  check(truncatePattern(pattern, 8) == "FF 43 07 D1 FD 7B ?? ?? F8 5F",
+        "a cut keeps interior wildcards");
+  check(truncatePattern(pattern, 18) == pattern, "a full-length cut is the pattern itself");
+  check(truncatePattern(pattern, 0).empty(), "a zero-byte cut is refused");
+  check(truncatePattern("not a pattern", 4).empty(), "garbage is refused rather than guessed");
+
+  std::size_t covered = 0;
+  truncatePattern(pattern, 8, &covered);
+  check(covered == 8, "the cut reports how many fixed bytes it covers");
+
+  // A lone nibble must be rejected: silently rounding it would shift every
+  // subsequent byte and produce a pattern that matches nothing.
+  check(truncatePattern("FF 4 3 07", 4).empty(), "a half byte is rejected");
+
+  // longestUniquePrefix walks down from a start length until a cut matches
+  // exactly once.  This fake scanner accepts cuts of at most 16 fixed bytes, so
+  // the answer must be the longest such cut - not the first one tried.
+  ModuleScan fake = [](const Pattern &compiled) {
+    ScanResult result;
+    std::size_t fixed = 0;
+    for (auto byte : compiled.mask())
+      if (byte)
+        ++fixed;
+    if (fixed <= 16) {
+      result.address = 0x1000;
+      result.matches = 1;
+    } else {
+      result.matches = 3;
+    }
+    return result;
+  };
+
+  std::uintptr_t address = 0;
+  std::size_t got = 0;
+  const auto used = longestUniquePrefix(pattern, fake, &address, &got, 18);
+  check(used == 16, "the fuzzy search stops at the longest unique cut");
+  check(got == 16, "the fuzzy search reports its cut length");
+  check(address == 0x1000, "the fuzzy search reports the match address");
+
+  // Nothing unique at any length -> no fragment, and the caller must be able to
+  // tell that apart from "found at a low length".
+  ModuleScan alwaysAmbiguous = [](const Pattern &) {
+    ScanResult result;
+    result.matches = 2;
+    return result;
+  };
+  check(longestUniquePrefix(pattern, alwaysAmbiguous, &address, &got, 18) == 0,
+        "an always-ambiguous pattern yields no fragment");
+  check(address == 0, "a failed fuzzy search leaves no address behind");
+
+  // Below kMinPrefixFixed a pattern matches hundreds of functions, so it must
+  // never be scanned - the window it produced would be meaningless.
+  ModuleScan neverCalled = [](const Pattern &) {
+    check(false, "a too-short pattern must not be scanned");
+    return ScanResult{};
+  };
+  check(longestUniquePrefix("FF 43 07", neverCalled, &address, &got, 3) == 0,
+        "a pattern below the minimum length is not scanned");
+
+  // annotate() must not touch an anchor that already resolved.
+  AnchorReport resolved;
+  resolved.exactMatches = 1;
+  resolved.rva = 0xABCD;
+  annotate(resolved, pattern, fake);
+  check(!resolved.fuzzy, "a resolved anchor is left alone");
+
+  // ...and must fill in the fuzzy fields for one that did not.  It starts two
+  // bytes below the full length, so with this scanner it lands on 16.
+  AnchorReport unresolved;
+  annotate(unresolved, pattern, fake);
+  check(unresolved.fuzzy, "an unresolved anchor gets a fuzzy fragment");
+  check(unresolved.prefixBytes == 16, "the fragment reports its length");
+  check(unresolved.fuzzyRva == 0x1000, "the fragment reports its address");
+
+  // A pattern with no unique fragment at all stays unfuzzy, so the report says
+  // "none" rather than printing an address nobody can trust.
+  AnchorReport hopeless;
+  annotate(hopeless, pattern, alwaysAmbiguous);
+  check(!hopeless.fuzzy, "a hopeless anchor is not given a fragment");
+
+  // Rendering must be plain text, one anchor per block, and must never print an
+  // rva for an anchor it did not resolve.
+  std::vector<AnchorReport> anchors;
+  AnchorReport good;
+  good.name = "NormalTick";
+  good.required = true;
+  good.exactMatches = 1;
+  good.rva = 0x1234;
+  anchors.push_back(good);
+  AnchorReport bad;
+  bad.name = "RenderLevel";
+  bad.exactMatches = 0;
+  anchors.push_back(bad);
+
+  const auto text = renderReport(anchors, "unlisted", 0x1000);
+  check(text.find("NormalTick") != std::string::npos, "the report names each anchor");
+  check(text.find("0x1234") != std::string::npos, "the report shows a measured rva");
+  check(text.find("fuzzy: none") != std::string::npos,
+        "the report says when no fragment survived");
+  check(text.find("summary: 1 exact") != std::string::npos, "the report summarises the scan");
+  check(renderReport({}, "unlisted", 0).find("not mapped") != std::string::npos,
+        "a missing library is called out");
+}
+
 int main() {
   std::printf("LeviMace self-test\n");
 
@@ -697,6 +818,7 @@ int main() {
   testHotbarLayout();
   testHighlightConfig();
   testFeatureInventory();
+  testBuildReport();
 
   std::printf("%d checks, %d failures\n", gChecks, gFailures);
   return gFailures == 0 ? 0 : 1;

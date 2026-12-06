@@ -28,11 +28,37 @@ before it touches anything, and it refuses when it cannot.
 | --- | --- | --- |
 | **1.26.60.04** (arm64-v8a) | profile shipped | all seven patterns resolve to measured rvas; field offsets agree with the BedrockTools SDK and with the CombatAssist mod's own table |
 
+`1.26.*` is listed in the manifest, not `1.26.60.*`. The manifest gate can only
+express "the launcher may load this"; it cannot express "the anchors resolve".
+Listing the single measured build made the mod unloadable — and therefore
+untestable — on every newer build. The runtime gate below is the one that
+actually decides, and it is the one that can be wrong safely.
+
 That is the only build a profile is shipped for, **on purpose**. Extrapolating
 an rva for a build nobody scanned produces a plausible-looking number that
 points at the wrong instruction — the single worst failure mode this project
 can have. Every other build goes through step 3 above, which is safe and
 self-documenting.
+
+## Porting a new build
+
+`data/build-report.txt` is written on every launch, whether the build is known or
+not. For each of the 17 anchors it records:
+
+* `exact: 1 match rva 0x…` — the anchor resolved; this rva is usable as-is.
+* `exact: 0 matches` plus `fuzzy: N fixed bytes, 1 match rva 0x…`, the shortened
+  `prefix`, and a 48-byte `window` at that address — the function survived the
+  rebuild but its prologue changed, and the window is the bytes to cut a new
+  pattern from.
+
+An anchor with `fuzzy: none` is the only real work: nothing in the new image
+resembles it, so it has to be found another way. Everything else can be turned
+into a `BuildProfile` directly, and the windows mean the 200 MB library never has
+to leave the device.
+
+More than four anchors agreeing with a profile makes the build fingerprinted and
+the profile's rvas usable as a fallback, which is how a partially-matched build
+still runs.
 
 ## The offsets are pinned twice over
 

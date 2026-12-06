@@ -33,6 +33,7 @@
 
 #include "game/Memory.hpp"
 #include "game/Offsets.hpp"
+#include "game/SigReport.hpp"
 #include "game/Signatures.hpp"
 #include "game/SignatureScanner.hpp"
 
@@ -526,6 +527,91 @@ std::uintptr_t scanDefinition(const sig::Definition &def, std::size_t &matchesOu
   return context.address;
 }
 
+// Writes a digest of what the scan saw to the mod's data directory.  Called on
+// every install, whether or not the build is known: on an unlisted build this is
+// the only way to measure the anchors, because the 200 MB library cannot leave
+// the device.  Cheap enough to always produce - 17 patterns, and the fuzzy pass
+// only runs for the ones that failed.
+void writeBuildReport(const Resolved &r, const EngineStatus &status,
+                      const mem::ModuleInfo &module) {
+  std::vector<sig::AnchorReport> anchors;
+  anchors.reserve(sig::Count);
+
+  for (const auto &def : sig::kDefinitions) {
+    sig::AnchorReport anchor;
+    anchor.name = def.name;
+    anchor.required = def.required;
+    anchor.exactMatches = r.address[def.id] ? 1 : 0;
+    anchor.rva = r.address[def.id] ? mem::toRva(r.address[def.id]) : 0;
+    anchors.push_back(std::move(anchor));
+  }
+
+  // Only the anchors that did not resolve get the fuzzy treatment: the others
+  // already have a trustworthy rva.
+  const sig::ModuleScan scan = [](const sig::Pattern &pattern) {
+    ScanContext context;
+    context.pattern = &pattern;
+
+    dl_iterate_phdr(
+        [](struct dl_phdr_info *info, size_t, void *data) -> int {
+          auto *context = static_cast<ScanContext *>(data);
+          const char *name = info->dlpi_name ? info->dlpi_name : "";
+          if (!std::strstr(name, "libminecraftpe.so"))
+            return 0;
+          for (int i = 0; i < info->dlpi_phnum; ++i) {
+            const auto &header = info->dlpi_phdr[i];
+            if (header.p_type != PT_LOAD || (header.p_flags & PF_X) == 0)
+              continue;
+            const auto *start =
+                reinterpret_cast<const void *>(info->dlpi_addr + header.p_vaddr);
+            const auto size = static_cast<std::size_t>(header.p_memsz);
+            const auto result = sig::scan(start, size, *context->pattern);
+            context->matches += result.matches;
+            if (result.unique())
+              context->address = result.address;
+          }
+          return 1;
+        },
+        &context);
+
+    sig::ScanResult out;
+    out.address = context.address;
+    out.matches = context.matches;
+    return out;
+  };
+
+  for (std::size_t i = 0; i < sig::kDefinitions.size(); ++i) {
+    if (anchors[i].exactMatches == 1)
+      continue;
+    sig::annotate(anchors[i], sig::kDefinitions[i].pattern, scan);
+  }
+
+  const std::string report = sig::renderReport(anchors, status.build, module.size);
+
+  const auto path = Game::dataDir() / "build-report.txt";
+  if (path.empty())
+    return;
+
+  std::error_code error;
+  std::filesystem::create_directories(path.parent_path(), error);
+  std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+  if (!stream) {
+    Log::w("[gate] could not write {}", path.string());
+    return;
+  }
+  stream << report;
+  stream.close();
+
+  // The log is the primary place a player looks, so mirror the summary into it.
+  // Line by line: the file logger takes one line at a time and a report that
+  // spans several would be mangled by the prefix.
+  std::istringstream lines(report);
+  for (std::string line; std::getline(lines, line);)
+    if (!line.empty())
+      Log::i("[report] {}", line);
+  Log::i("[gate] wrote {} - share this file to port the build", path.string());
+}
+
 // A build whose patterns all resolved but whose fingerprint is new: record the
 // rvas we measured so the next launch recognises it, and so the user can commit
 // them as a permanent profile.  This is deliberately *not* a silent "assume it
@@ -991,6 +1077,11 @@ EngineStatus Game::install() {
 
   logResolved(r);
 
+  // Always leave behind a digest of what the scan saw.  On an unlisted build it
+  // is the only way to measure the anchors: the library is far too large to
+  // move off the device, so the measurement has to happen where it is mapped.
+  writeBuildReport(r, status, module);
+
   for (const auto &def : sig::kDefinitions) {
     if (def.required && !r.address[def.id])
       status.missing.push_back(def.name);
@@ -1079,6 +1170,9 @@ EngineStatus Game::install() {
 
   status.ready = true;
   status.detail = "ready";
+  // The report was written before the profile was known to be usable; rewrite it
+  // now that every optional anchor has had its chance to resolve.
+  writeBuildReport(r, status, module);
   Log::i("[gate] build={} ready (profile={})", status.build,
          profile ? profile->name : "none");
   return status;

@@ -35,9 +35,10 @@ hotbar. Both are documented in
 4. Launch Minecraft. In game, **volume-up** toggles the bot, and the HUD shows
    what it is doing.
 
-Requires an arm64 phone, Android 9+, and the Minecraft Bedrock versions listed in
-`packaging/manifest.json.in` (1.26.60 — see
-[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for how the version gate works).
+Requires an arm64 phone, Android 9+, and Minecraft Bedrock 1.26.x. A measured
+profile ships for 1.26.60.04; on any other build the mod bytescans the library at
+load and either learns the build or refuses with a report you can share — see
+[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 ### Where the files live
 
@@ -187,8 +188,11 @@ to you; the mod then verifies the mace is actually in hand before swinging.
 2. **No arm-swing animation** on synthetic attacks, matching the other native
    Bedrock mods.
 3. **Version-gated.** Only 1.26.60.04 ships a measured profile (17 anchors, all
-   with fixed-byte patterns and measured rvas). Other builds are fingerprinted,
-   logged and remembered, but if the byte patterns fail to resolve the mod stays
+   with fixed-byte patterns and measured rvas). On any other 1.26.x build the
+   mod bytescans the library at load: anchors that match uniquely are real
+   evidence and the build is remembered, and anything that does not match is
+   written to `data/build-report.txt` with a local byte window so a pattern can
+   be re-cut for that build. A build whose *core* anchors do not resolve stays
    inactive and says why. Guessing offsets on an unknown build corrupts memory.
 4. **Anti-cheat.** Everything here is normal player input and ordinary client
    rendering, but "perfect aim at a fixed cadence" is a behavioural signature.
